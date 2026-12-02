@@ -74,9 +74,11 @@ function fakeOrca({ storage: shared, auto = false } = {}) {
   const storage = shared ?? new Map([['morgen.key', 'good']])
   const shown = []
   const posts = []
+  const hostCalls = []
   const orca = {
     host: {
       call: async (name, params) => {
+        hostCalls.push({ name, params })
         if (name === 'secrets.protection') return { status: 'unavailable' }
         if (name === 'notifications.show') shown.push(params)
         return { delivered: true }
@@ -93,7 +95,8 @@ function fakeOrca({ storage: shared, auto = false } = {}) {
   }
   activate(orca)
   const ask = (name, input) => handlers[name](input ?? {}, { panel: { id: 'p' }, signal: new AbortController().signal })
-  return { ask, storage, shown, posts }
+  const callsOf = (name) => hostCalls.filter((c) => c.name === name).map((c) => c.params)
+  return { ask, storage, shown, posts, callsOf }
 }
 
 const titles = (o) => o.shown.map((s) => s.title.split(' · ')[0])
@@ -266,4 +269,57 @@ test('helpers: week span matches the panel, meeting hosts, minutes left, the not
   })
   const teams = { ...base, location: 'HQ, floor 2', description: 'Join: https://teams.microsoft.com/l/meetup-join/abc' }
   assert.equal(reminderNote({ ev: teams, startMs: T0 + 5 * MIN, endMs: T0 + 65 * MIN, key: 'k' }, undefined, T0).body, 'HQ, floor 2 · Teams')
+})
+
+test('status bar: the next meeting of the shown calendars, in N min, now, then hidden; only changes are sent', async () => {
+  morgen.events = [
+    ev('Holiday', C1, '00:00', { showWithoutTime: true, duration: 'P1D', start: '2026-12-02T00:00:00', timeZone: null }),
+    ev('Declined call', C1, '10:10', { participants: { me: { email: 'sam@acme.com', accountOwner: true, participationStatus: 'declined' } } }),
+    ev('Cancelled', C1, '10:15', { status: 'cancelled' }),
+    ev('On holidays', 'hol', '10:20'),
+    ev('A very long weekly engineering sync meeting', C1, '10:30')
+  ]
+  clock = Date.parse('2026-12-02T09:20:00+01:00')
+  const o = fakeOrca()
+  await checkReminders()
+  assert.deepEqual(o.callsOf('statusBar.update').at(-1), { id: 'next', visible: false }, 'more than 60 min ahead: hidden')
+  clock = Date.parse('2026-12-02T09:47:30+01:00')
+  await checkReminders()
+  assert.deepEqual(o.callsOf('statusBar.update').at(-1), {
+    id: 'next',
+    text: '📅 A very long weekly engineerin… in 42 min',
+    tooltip: 'A very long weekly engineering sync meeting · 10:30–11:00 · sam@acme.com',
+    visible: true
+  })
+  const sent = o.callsOf('statusBar.update').length
+  clock += 10_000
+  await checkReminders()
+  assert.equal(o.callsOf('statusBar.update').length, sent, 'same text: nothing sent')
+  clock = Date.parse('2026-12-02T10:28:30+01:00')
+  await checkReminders()
+  assert.match(o.callsOf('statusBar.update').at(-1).text, / in 1 min$/)
+  clock = Date.parse('2026-12-02T10:29:30+01:00')
+  await checkReminders()
+  assert.match(o.callsOf('statusBar.update').at(-1).text, / in 1 min$/, 'under 1 min still says 1 min')
+  clock = Date.parse('2026-12-02T10:30:00+01:00')
+  await checkReminders()
+  assert.equal(o.callsOf('statusBar.update').at(-1).text, '📅 A very long weekly engineerin… now')
+  clock = Date.parse('2026-12-02T10:39:59+01:00')
+  await checkReminders()
+  assert.equal(o.callsOf('statusBar.update').at(-1).text, '📅 A very long weekly engineerin… now')
+  clock = Date.parse('2026-12-02T10:40:00+01:00')
+  await checkReminders()
+  assert.deepEqual(o.callsOf('statusBar.update').at(-1), { id: 'next', visible: false }, '10 min after the start: hidden')
+})
+
+test('status bar: a started meeting shows "now" before the next one; not connected hides it', async () => {
+  morgen.events = [ev('First', C2, '10:00'), ev('Second', C1, '10:05')]
+  clock = Date.parse('2026-12-02T10:03:00+01:00')
+  const o = fakeOrca()
+  await checkReminders()
+  assert.equal(o.callsOf('statusBar.update').at(-1).text, '📅 First now')
+  assert.match(o.callsOf('statusBar.update').at(-1).tooltip, /sam\.side@gmail\.com$/)
+  const off = fakeOrca({ storage: new Map() })
+  await checkReminders()
+  assert.deepEqual(off.callsOf('statusBar.update'), [{ id: 'next', visible: false }])
 })

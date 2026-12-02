@@ -1,6 +1,7 @@
 // Meeting reminders: which events remind, and what the notification says. Pure: the worker owns
 // the timer, the storage and the notifier; Node tests this file through the worker.
 import type { MCal, MEvent } from './protocol'
+import { clip } from './notify.ts'
 import type { Note } from './notify.ts'
 
 const MIN = 60_000
@@ -10,6 +11,10 @@ export const REMIND_MS = 5 * MIN
 export const LOOK_AHEAD_MS = REMIND_MS + 30_000
 /** The kept events must reach at least this far ahead of now. */
 export const COVER_MS = 10 * MIN
+/** The status bar shows the next meeting from this long before its start. */
+export const STATUS_AHEAD_MS = 60 * MIN
+/** ... and says "now" until this long after its start. */
+export const STATUS_AFTER_MS = 10 * MIN
 /** A reminder given is remembered this long (the event started long before it ends). */
 export const REMINDED_TTL_MS = 12 * 60 * MIN
 
@@ -161,4 +166,35 @@ export function reminderNote(due: Due, cal: MCal | undefined, now: number): Note
     target: { calendarId: ev.calendarId, eventId: ev.id, start: due.startMs },
     group: due.key
   }
+}
+
+// ---------- the status bar item ----------
+
+export type StatusItem = { id: 'next'; text?: string; tooltip?: string; visible: boolean }
+
+const isCandidate = (ev: MEvent) => !ev.allDay && !ev.cancelled && !ev.participants.some((p) => p.self && p.status === 'declined')
+
+/**
+ * The next meeting in the shown calendars: the earliest one that starts within STATUS_AHEAD_MS
+ * or started less than STATUS_AFTER_MS ago. Null when there is none.
+ */
+export function nextMeeting(events: MEvent[], shown: Set<string>, now: number): Due | null {
+  let best: Due | null = null
+  for (const ev of events) {
+    if (!shown.has(ev.calendarId) || !isCandidate(ev)) continue
+    const startMs = localToMs(ev.start, ev.timeZone)
+    if (!Number.isFinite(startMs) || startMs - now > STATUS_AHEAD_MS || now - startMs >= STATUS_AFTER_MS) continue
+    if (!best || startMs < best.startMs) best = { ev, startMs, endMs: startMs + Math.max(0, durationMs(ev.duration)), key: reminderKey(ev, startMs) }
+  }
+  return best
+}
+
+/** `📅 Standup in 12 min`, `📅 Standup now`, or hidden. */
+export function statusItem(next: Due | null, cal: MCal | undefined, now: number): StatusItem {
+  if (!next) return { id: 'next', visible: false }
+  const title = clip(next.ev.title || '(no title)', 30)
+  const left = next.startMs - now
+  const text = left <= 0 ? `📅 ${title} now` : `📅 ${title} in ${Math.max(1, Math.floor(left / MIN))} min`
+  const tooltip = [clip(next.ev.title || '(no title)', 80), `${hhmm(next.startMs)}–${hhmm(next.endMs)}`, cal?.name].filter(Boolean).join(' · ')
+  return { id: 'next', text, tooltip, visible: true }
 }

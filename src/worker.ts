@@ -23,7 +23,8 @@ import type {
 } from './protocol'
 import { createNotifier } from './notify.ts'
 import type { NotifierOptions } from './notify.ts'
-import { COVER_MS, dueReminders, keepReminded, remindMap, reminderNote, weekAt } from './remind.ts'
+import { COVER_MS, STATUS_AHEAD_MS, dueReminders, keepReminded, nextMeeting, remindMap, reminderNote, statusItem, weekAt } from './remind.ts'
+import type { StatusItem } from './remind.ts'
 
 export const API = 'https://api.morgen.so/v3'
 const KEY = 'morgen.key'
@@ -485,6 +486,11 @@ function roughSpan(event: MEvent): [number, number] {
   const ms = m ? ((+(m[1] ?? 0) * 7 + +(m[2] ?? 0)) * 24 * 60 + +(m[3] ?? 0) * 60 + +(m[4] ?? 0)) * 60_000 + +(m[5] ?? 0) * 1000 : 0
   const pad = 15 * 60 * 60_000
   return [start - pad, start + ms + pad]
+}
+
+/** Node timers have unref(); the DOM typings do not know it. */
+function unref(handle: unknown): void {
+  ;(handle as { unref?: () => void } | null)?.unref?.()
 }
 
 let stopWorker: (() => void) | null = null
@@ -1066,23 +1072,40 @@ export default function activate(orca: OrcaWorkerApi): void {
   let checking = false
   /** A week the reminders could not read waits this long before the next try (week|account -> when). */
   const failedAt = new Map<string, number>()
+  /** What the status bar item shows now, so Orca is told only of a change. */
+  let statusShown = ''
+
+  async function showStatus(item: StatusItem): Promise<void> {
+    const text = JSON.stringify(item)
+    if (text === statusShown) return
+    try {
+      await orca.host.call('statusBar.update', item)
+      statusShown = text
+    } catch (error) {
+      orca.log(`status bar not updated: ${(error as Error).message}`)
+    }
+  }
+
   /**
-   * Looks for meetings about to start in calendars whose reminder is on, and shows each one once.
-   * Never throws: the timer and the week reads call it without waiting.
+   * Looks for meetings about to start: reminds of those in calendars whose reminder is on (once
+   * each), and shows the next meeting of the shown calendars in the status bar. Never throws: the
+   * timer and the week reads call it without waiting.
    */
   async function check(): Promise<void> {
     if (checking) return
     checking = true
     try {
       await hydrate()
-      if (!(await readKey(orca))) return
+      if (!(await readKey(orca))) return await showStatus({ id: 'next', visible: false })
       const data = cals ?? (await loadCals(false))
       const on = remindMap(data.calendars, data.hidden, await chosenReminders())
-      const accounts = [...new Set(data.calendars.filter((c) => on[c.id]).map((c) => c.accountId))]
-      if (!accounts.length) return
+      const hiddenIds = new Set(data.hidden)
+      const shown = new Set(data.calendars.filter((c) => !hiddenIds.has(c.id)).map((c) => c.id))
+      const accounts = [...new Set(data.calendars.filter((c) => on[c.id] || shown.has(c.id)).map((c) => c.accountId))]
+      if (!accounts.length) return await showStatus({ id: 'next', visible: false })
       const t = Date.now()
-      // The kept weeks must reach COVER_MS ahead: the panel may show another week, or be closed.
-      const spans = [weekAt(t), weekAt(t + COVER_MS)].filter((w, i, all) => all.findIndex((x) => x.week === w.week) === i)
+      // The kept weeks must reach ahead (reminders, status bar): the panel may show another week, or be closed.
+      const spans = [weekAt(t), weekAt(t + COVER_MS), weekAt(t + STATUS_AHEAD_MS)].filter((w, i, all) => all.findIndex((x) => x.week === w.week) === i)
       for (const span of spans)
         for (const accountId of accounts) {
           const kept = weeks.get(`${span.week}|${accountId}`)
@@ -1104,6 +1127,9 @@ export default function activate(orca: OrcaWorkerApi): void {
       for (const entry of weeks.values())
         if (accounts.includes(entry.accountId))
           for (const ev of entry.events) if (!seen.has(ev.id + '|' + ev.calendarId)) seen.add(ev.id + '|' + ev.calendarId), events.push(ev)
+      const byId = new Map(data.calendars.map((c) => [c.id, c]))
+      const next = nextMeeting(events, shown, Date.now())
+      await showStatus(statusItem(next, next ? byId.get(next.ev.calendarId) : undefined, Date.now()))
       const stored = await orca.storage.get(REMINDED_KEY)
       const reminded = keepReminded(stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as Record<string, number>) : {}, Date.now())
       const due = dueReminders(events, on, reminded, Date.now())
@@ -1114,7 +1140,6 @@ export default function activate(orca: OrcaWorkerApi): void {
       // Kept before they show: a restart in between must not show them twice.
       for (const d of due) reminded[d.key] = Date.now()
       await orca.storage.set(REMINDED_KEY, reminded)
-      const byId = new Map(data.calendars.map((c) => [c.id, c]))
       for (const d of due) {
         try {
           await notifier.show(reminderNote(d, byId.get(d.ev.calendarId), Date.now()))
@@ -1133,10 +1158,13 @@ export default function activate(orca: OrcaWorkerApi): void {
   let timer: ReturnType<typeof setInterval> | null = null
   let first: ReturnType<typeof setTimeout> | null = null
   if (auto) {
+    // The worker's own timer: Orca keeps the worker running while the plugin is enabled (it has a
+    // status bar item), so reminders come with no panel open. Unref'd: it never holds Node alone.
     timer = setInterval(() => void check(), REMIND_EVERY_MS)
-    // At start: catches up on meetings starting within 5 min that were not reminded yet (Orca
-    // stops an idle worker and starts it again on the next panel request).
+    // At start: catches up on meetings starting within 5 min that were not reminded yet.
     first = setTimeout(() => void check(), 3_000)
+    unref(timer)
+    unref(first)
   }
   stopWorker = () => {
     if (timer !== null) clearInterval(timer)

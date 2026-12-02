@@ -42,9 +42,14 @@ view, with your Morgen tasks.
     front on that meeting: its day, and its card with **Join**.
   - Without alerter (or off a Mac), Orca's own notification shows instead; if you come back to the
     panel within a minute, it opens the meeting.
-  - Reminders need the plugin's worker running: Orca starts it with the panel and may stop it when
-    the panel is idle. The worker reads this week (10 points per account) only when its copy is
-    older than 10 minutes and points allow; while the panel shows today, it reads nothing extra.
+  - The worker reads this week (10 points per account) only when its copy is older than 10
+    minutes and points allow; while the panel shows today, it reads nothing extra.
+- **Status bar**: Orca's status bar shows the next meeting of the calendars you show, from an hour
+  before: `📅 Standup in 12 min`, then `📅 Standup now` until 10 minutes after its start (hover
+  for the time and the calendar). All-day, cancelled and declined events are left out. Because
+  the plugin has a status bar item, Orca keeps its worker running while the plugin is enabled, so
+  reminders come with no panel open. Clicking the item does nothing: Orca cannot open a plugin
+  panel from it.
 - **Invite people**: type addresses in **Guests** (Enter, comma or space adds one; known
   colleagues autocomplete). Morgen sends the invites from your calendar account. Each guest shows
   their answer: ✓ accepted, ✕ declined, ? maybe, … no answer yet.
