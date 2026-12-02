@@ -351,7 +351,8 @@ function saveLater(label, send, ok, undo, own = {}) {
     .then(async () => {
       try {
         const answer = await send()
-        if (owns()) ok(answer)
+        // `okAlways`: a delete removes the thing again even if a load brought it back meanwhile.
+        if (own.okAlways || owns()) ok(answer)
       } catch (e) {
         if (owns()) undo?.()
         if (e && e.code === 'not_permitted' && /key|Connect|Not connected/i.test(e.message || '')) S.auth = { connected: false, storedIn: null }
@@ -408,7 +409,7 @@ async function deleteEvent(ev) {
       if (mode && mode !== 'single') void loadWeeks(true)
     },
     () => placeEvent(ev),
-    { key: ev.id, shown: undefined, current: () => findEvent(ev.id) }
+    { key: ev.id, shown: undefined, current: () => findEvent(ev.id), okAlways: true }
   )
 }
 
@@ -1064,9 +1065,10 @@ function taskChip(t) {
     {
       class: 'chip task' + (done ? ' done' : '') + (isTmp(t.id) ? ' saving' : ''),
       title: t.title,
-      onpointerdown: (e) => startChipDrag(e, { kind: 'task', task: t })
+      // A task still on its way to Morgen has no id yet: no tick, no drag.
+      onpointerdown: (e) => (isTmp(t.id) ? e.stopPropagation() : startChipDrag(e, { kind: 'task', task: t }))
     },
-    h('button', { class: 'tick' + (done ? ' on' : ''), 'aria-label': done ? 'Mark as not done' : 'Mark as done', onpointerdown: (e) => e.stopPropagation(), onclick: () => toggleTask(t.id) }, done ? icon('check') : null),
+    h('button', { class: 'tick' + (done ? ' on' : ''), 'aria-label': done ? 'Mark as not done' : 'Mark as done', disabled: isTmp(t.id), onpointerdown: (e) => e.stopPropagation(), onclick: () => toggleTask(t.id) }, done ? icon('check') : null),
     h('span', { class: 'chip-text' }, (hasTime(t) ? t.due.slice(11, 16) + ' ' : '') + t.title)
   )
 }
@@ -2241,7 +2243,7 @@ function taskPage() {
       S.done = S.done.filter((t) => t.id !== task.id)
     }
     // `ok` removes it again: a load that landed meanwhile may have brought it back.
-    void saveLater(`Delete "${task.title}"`, () => request('task.delete', { id: task.id }), gone, () => keepTask(task), { key: task.id, shown: undefined, current: () => findTask(task.id) ?? undefined })
+    void saveLater(`Delete "${task.title}"`, () => request('task.delete', { id: task.id }), gone, () => keepTask(task), { key: task.id, shown: undefined, current: () => findTask(task.id) ?? undefined, okAlways: true })
   }
   const estimates = ['', 'PT15M', 'PT30M', 'PT45M', 'PT1H', 'PT1H30M', 'PT2H', 'PT3H', 'PT4H']
   if (d.estimate && !estimates.includes(d.estimate)) estimates.push(d.estimate)

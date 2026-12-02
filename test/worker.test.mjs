@@ -512,6 +512,10 @@ test('a failed background read shows with the copy; a new series is read again',
     const data = await o.ask('events.week', { ...week, accounts: [A1] })
     assert.equal(data.events.length, 1, 'the copy still shows')
     assert.match(data.errors[A1], /500: down/)
+    delete morgen.fail['/events/list']
+    await o.ask('events.week', { ...week, accounts: [A1], fresh: true })
+    const after = await o.ask('events.week', { ...week, accounts: [A1] })
+    assert.deepEqual(after.errors, {}, 'a successful read clears it')
   } finally {
     Date.now = realNow
     delete morgen.fail['/events/list']

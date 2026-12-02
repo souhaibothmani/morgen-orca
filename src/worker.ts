@@ -591,6 +591,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         for (const change of journal) if (change.seq > since && change.accountId === accountId) change.apply(entry)
         if (epoch === started) {
           weeks.set(id, entry)
+          behindErrors.delete(id)
           persistWeeks()
         }
         return entry
@@ -854,6 +855,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const loaded: TaskData = { tasks: list, loadedAt: Date.now(), capped: raw.data.tasks.length >= MAX_TASKS }
     if (epoch === started) {
       tasks = loaded
+      tasksError = null
       persistTasks()
     }
     return loaded
