@@ -2,7 +2,11 @@
 // node --experimental-strip-types --test test/
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import activate, { cleanKey, createBody, htmlToText, personCalendarId, repeatRule, toCals, updateBody } from '../src/worker.ts'
+import activate, { cleanKey, createBody, htmlToText, personCalendarId, repeatRule, toCals, updateBody, useNotifyOptions, useReminders } from '../src/worker.ts'
+
+// Reminders run only where a test asks for them (test/remind.test.mjs).
+useReminders(false)
+useNotifyOptions({ alerter: null })
 
 const A1 = 'acc1'
 const A2 = 'acc2'

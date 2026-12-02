@@ -29,6 +29,27 @@ view, with your Morgen tasks.
   - **Calendars** (the layers button): tick which calendars show. Kept in the plugin (Morgen's
     API cannot change the "visible" switch of its own app), so hiding one here does not hide it
     in Morgen. Holidays and birthdays calendars are read-only.
+- **Reminders**: a notification 5 minutes before each meeting. In **Calendars shown**, the bell at
+  the right of each calendar turns its reminder on or off (bell = on, crossed bell = muted); it
+  does not change what the calendar shows. At first, reminders are on for the calendars you show
+  and can write to, and off for read-only ones (holidays, birthdays) and hidden ones. No reminder
+  for all-day events, cancelled ones, ones you declined, or ones that already started. Each
+  meeting reminds once, also after Orca restarts the plugin; if the plugin was off at the time and
+  the meeting has not started yet, the reminder comes late and says the real minutes left.
+  - **Native notifications** (Mac): run `brew install vjeantet/tap/alerter` once (alerter 26 or
+    later). The notification shows the Morgen icon, the title, `in 5 min · 10:30–11:00`, and the
+    place or the call (Google Meet, Zoom, Teams) with the calendar. A click brings Orca to the
+    front on that meeting: its day, and its card with **Join**.
+  - Without alerter (or off a Mac), Orca's own notification shows instead; if you come back to the
+    panel within a minute, it opens the meeting.
+  - The worker reads this week (10 points per account) only when its copy is older than 10
+    minutes and points allow; while the panel shows today, it reads nothing extra.
+- **Status bar**: Orca's status bar shows the next meeting of the calendars you show, from an hour
+  before: `📅 Standup in 12 min`, then `📅 Standup now` until 10 minutes after its start (hover
+  for the time and the calendar). All-day, cancelled and declined events are left out. Because
+  the plugin has a status bar item, Orca keeps its worker running while the plugin is enabled, so
+  reminders come with no panel open. Clicking the item does nothing: Orca cannot open a plugin
+  panel from it.
 - **Invite people**: type addresses in **Guests** (Enter, comma or space adds one; known
   colleagues autocomplete). Morgen sends the invites from your calendar account. Each guest shows
   their answer: ✓ accepted, ✕ declined, ? maybe, … no answer yet.
@@ -83,6 +104,8 @@ Morgen allows **300 points every 15 minutes**: a list costs 10, anything else 1.
 - `src/worker.ts`: the only part that calls `https://api.morgen.so/v3`. It runs on the machine
   where the Orca app runs.
 - `src/protocol.ts`: the request types both sides share.
+- `src/remind.ts`: which events remind and what the notification says; `src/notify.ts`: native
+  notifications with a click target (shared by the Orca plugins, copied unchanged).
 
 Times show in your computer's time zone. A moved event keeps its own time zone.
 
