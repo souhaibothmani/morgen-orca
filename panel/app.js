@@ -1,0 +1,1885 @@
+// The Morgen panel: plain DOM in Orca's sandboxed frame. It talks only to the plugin's own
+// worker (`orca.plugin.request`), which is the part that calls Morgen.
+// Screens: Connect -> Calendar (1 or 3 days) / Tasks, and the event and task pages.
+import {
+  HOUR,
+  MIN,
+  addDays,
+  atLocal,
+  dayKey,
+  daysBetween,
+  minutesInDay,
+  dayLabel,
+  draftOf,
+  draftSpan,
+  dueLabel,
+  dueOf,
+  eventPatch,
+  eventsOnDay,
+  formatDuration,
+  freeSlots,
+  hasTime,
+  hhmm,
+  initials,
+  isDone,
+  isEmail,
+  keyToMs,
+  layout,
+  localToMs,
+  merge,
+  minutesOf,
+  moved,
+  nameOf,
+  parseDuration,
+  personColor,
+  rangeLabel,
+  shiftDays,
+  spanOf,
+  taskDay,
+  taskSections,
+  timingOf,
+  weekOf,
+  weekSpan,
+  weekdayOf,
+  weeksFor
+} from './logic.js'
+
+const orca = window.orca
+const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone
+const VIEW_KEY = 'morgen.view'
+const HOUR_PX = 48
+const SNAP = 15
+const API_PAGE = 'https://platform.morgen.so/developers-api'
+/** The availability timeline in the event page runs over these hours. */
+const LINE_FROM = 7
+const LINE_TO = 21
+/** Width of one person's busy bar at the right of a day column. */
+const BAR_PX = 5
+
+// ---------- icons (lucide paths, drawn inline: the frame has no network) ----------
+
+const ICONS = {
+  back: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+  left: '<path d="m15 18-6-6 6-6"/>',
+  right: '<path d="m9 18 6-6-6-6"/>',
+  refresh:
+    '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  layers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  video: '<path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>',
+  pin: '<path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  calendar: '<rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/>',
+  flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/>',
+  alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/>',
+  repeat: '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+  external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  key: '<path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/>'
+}
+
+function icon(name, cls) {
+  const span = document.createElement('span')
+  span.innerHTML = `<svg viewBox="0 0 24 24"${cls ? ` class="${cls}"` : ''}>${ICONS[name]}</svg>`
+  return span.firstChild
+}
+
+// ---------- tiny DOM helper ----------
+
+/**
+ * h('div', { class, key, keep, style, onclick, ...attrs }, ...children). `key` lets render() keep
+ * focus; `keep` (with a key) keeps the very same element across renders on the same screen.
+ */
+function h(tag, props, ...children) {
+  const el = document.createElement(tag)
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === undefined || v === null || v === false) continue
+    if (k === 'class') el.className = v
+    else if (k === 'key') el.dataset.k = v
+    else if (k === 'keep') el.dataset.keep = ''
+    else if (k === 'style' && typeof v === 'object') for (const [name, value] of Object.entries(v)) el.style.setProperty(name.startsWith('--') ? name : name.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()), value)
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v)
+    else if (k === 'value') el.value = v
+    else if (k === 'checked') el.checked = true
+    else if (k === 'disabled') el.disabled = true
+    else el.setAttribute(k, v === true ? '' : v)
+  }
+  for (const c of children.flat(Infinity)) {
+    if (c === null || c === undefined || c === false) continue
+    el.append(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(String(c)) : c)
+  }
+  return el
+}
+
+// ---------- state ----------
+
+const today = () => dayKey(Date.now())
+
+function loadView() {
+  try {
+    const v = JSON.parse(localStorage.getItem(VIEW_KEY) || 'null')
+    if (v) return { days: v.days === 1 ? 1 : 3, tab: v.tab === 'tasks' ? 'tasks' : 'cal', start: today() }
+  } catch {}
+  return { days: 3, tab: 'cal', start: today() }
+}
+
+function saveView() {
+  try {
+    localStorage.setItem(VIEW_KEY, JSON.stringify({ days: S.view.days, tab: S.view.tab }))
+  } catch {}
+}
+
+const S = {
+  auth: null,
+  cals: null,
+  /** week (Monday key) -> the worker's WeekData */
+  weeks: {},
+  tasks: null,
+  /** Tasks ticked here, newest first, so they can be unticked (Morgen lists open tasks only). */
+  done: [],
+  people: [],
+  /** `${email}|${week}` -> { blocks } or { error } */
+  busy: {},
+  view: loadView(),
+  /** null, or the event / task page: { kind, ev | task, draft } */
+  page: null,
+  /** The open drop-down: 'cals', 'people' or 'add'. */
+  menu: null,
+  pending: 0,
+  error: null,
+  /** A question with buttons over everything (repeating events). */
+  ask: null,
+  key: '',
+  newTask: '',
+  newTaskDay: '',
+  personInput: '',
+  personError: null,
+  deleteArmed: false,
+  gridTop: null
+}
+
+const busyNow = () => S.pending > 0
+/** Grows with every change made here, so a load asked before it does not undo it. */
+let edits = 0
+/** People's busy time is asked again after this. */
+const BUSY_MS = 30 * 60_000
+/** After a failure that may pass (points, network), ask again sooner. */
+const BUSY_RETRY_MS = 5 * 60_000
+const calsById = () => new Map((S.cals?.calendars ?? []).map((c) => [c.id, c]))
+const hidden = () => new Set(S.cals?.hidden ?? [])
+
+/** Accounts that have at least one calendar shown: only those are read. */
+function shownAccounts() {
+  const off = hidden()
+  return [...new Set((S.cals?.calendars ?? []).filter((c) => !off.has(c.id)).map((c) => c.accountId))]
+}
+
+function shownDays() {
+  return Array.from({ length: S.view.days }, (_, i) => addDays(S.view.start, i))
+}
+
+/** Every loaded event once, from the weeks given (all loaded weeks by default). */
+function allEvents(weeks = Object.keys(S.weeks)) {
+  const seen = new Map()
+  for (const w of weeks) for (const ev of S.weeks[w]?.events ?? []) if (!seen.has(ev.id + '|' + ev.calendarId)) seen.set(ev.id + '|' + ev.calendarId, ev)
+  return [...seen.values()]
+}
+
+function visibleEvents() {
+  const off = hidden()
+  return allEvents(weeksFor(S.view.start, S.view.days)).filter((ev) => !off.has(ev.calendarId))
+}
+
+// ---------- worker calls ----------
+
+const request = (name, input) => orca.plugin.request(name, input)
+
+/** Runs a worker call; an error shows in the bar (unless `quiet`) and answers undefined. */
+async function run(work, quiet = false) {
+  S.pending += 1
+  if (!quiet) S.error = null
+  render()
+  try {
+    return await work()
+  } catch (e) {
+    if (e && e.code === 'not_permitted' && /key|Connect|Not connected/i.test(e.message || '')) S.auth = { connected: false, storedIn: null }
+    if (!quiet || (e && e.code !== 'not_permitted')) S.error = (e && e.message) || String(e)
+    return undefined
+  } finally {
+    S.pending -= 1
+    render()
+  }
+}
+
+async function loadCals(fresh = false) {
+  const answer = await run(() => request('cals.load', { fresh }), true)
+  if (answer) S.cals = answer
+  render()
+}
+
+/** The weeks on screen (and `extra` ones), for every shown account. */
+async function loadWeeks(fresh = false, extra = []) {
+  if (!S.cals) await loadCals()
+  const accounts = shownAccounts()
+  if (!accounts.length) return render()
+  const weeks = [...new Set([...weeksFor(S.view.start, S.view.days), ...extra])]
+  const mark = edits
+  await Promise.all(
+    weeks.map(async (week) => {
+      const answer = await run(() => request('events.week', { week, ...weekSpan(week), accounts, fresh }), true)
+      // An answer asked before a change made here may not have it yet: keep the copy shown
+      // (the next poll brings Morgen's), unless there is none.
+      if (answer && (edits === mark || !S.weeks[week])) S.weeks[week] = answer
+    })
+  )
+  render()
+  // Availability is not read again on Refresh: it is the most expensive part (10 points a person a week).
+  void loadBusy(false)
+}
+
+async function loadTasks(fresh = false) {
+  const mark = edits
+  const answer = await run(() => request('tasks.load', { fresh }), true)
+  // Also after a failed or dropped answer: the next try waits its turn.
+  S.tasksAt = Date.now()
+  if (answer && (edits === mark || !S.tasks)) {
+    S.tasksCapped = !!answer.capped
+    S.tasks = answer.tasks
+    // A task ticked here and open again in Morgen (reopened elsewhere) leaves the Done list.
+    S.done = S.done.filter((t) => !answer.tasks.some((x) => x.id === t.id))
+  }
+  render()
+}
+
+/** The busy time of every watched person (and the event page's guests) for the weeks needed. */
+async function loadBusy(fresh = false, emails = S.people, weeks = weeksFor(S.view.start, S.view.days)) {
+  const asks = []
+  for (const email of emails) for (const week of weeks) {
+    const id = `${email}|${week}`
+    const kept = S.busy[id]
+    // An answer or a refusal to show the calendar is kept 30 min (the worker keeps both too);
+    // anything else (a pause for points, the network, Morgen down) is asked again after 5.
+    const wait = kept?.error && !kept.refused ? BUSY_RETRY_MS : BUSY_MS
+    if (!fresh && kept && Date.now() - kept.at < wait) continue
+    asks.push(
+      request('busy.get', { email, ...weekSpan(week), fresh })
+        .then((answer) => (S.busy[id] = { blocks: answer.blocks, at: Date.now() }))
+        // A failed read keeps the last blocks it had, with the reason.
+        .catch((e) => (S.busy[id] = { blocks: kept?.blocks ?? [], at: Date.now(), // Only `code` and the message cross from the worker: the refusal is known by its text.
+        refused: /^Cannot see /.test(e?.message || ''), error: (e && e.message) || String(e) }))
+    )
+  }
+  if (!asks.length) return
+  await Promise.all(asks)
+  render()
+}
+
+/** A person's busy intervals over the given days, as [start, end] instants. */
+function busyOf(email, days) {
+  const out = []
+  let error = null
+  for (const week of [...new Set(days.map(weekOf))]) {
+    const got = S.busy[`${email}|${week}`]
+    if (!got) continue
+    if (got.error) error = got.error
+    for (const b of got.blocks ?? []) {
+      // All-day blocks that are busy (a day off) count; free ones (an office week) do not.
+      if (b.free) continue
+      const s = spanOf({ start: b.start, timeZone: b.timeZone, duration: b.duration, allDay: b.allDay })
+      out.push({ startMs: s.startMs, endMs: s.endMs, title: b.title })
+    }
+  }
+  return { blocks: out, error, loaded: days.every((d) => S.busy[`${email}|${weekOf(d)}`]) }
+}
+
+/** Your own busy time: events of your own calendars that block time and that you did not decline. */
+function myBusy(days, skipId) {
+  const cals = calsById()
+  const from = keyToMs(days[0])
+  const to = keyToMs(addDays(days[days.length - 1], 1))
+  return allEvents()
+    .filter((ev) => ev.id !== skipId && !ev.free && !ev.allDay && cals.get(ev.calendarId)?.writable)
+    .filter((ev) => !ev.participants.some((p) => p.self && p.status === 'declined'))
+    .map((ev) => ({ ...spanOf(ev), title: ev.title }))
+    .filter((s) => s.startMs < to && s.endMs > from)
+}
+
+// ---------- changing events ----------
+
+const refOf = (ev) => ({
+  id: ev.id,
+  accountId: ev.accountId,
+  calendarId: ev.calendarId,
+  masterEventId: ev.masterEventId,
+  recurrenceId: ev.recurrenceId,
+  recurrenceIdTimeZone: ev.recurrenceIdTimeZone
+})
+
+/** Puts an event in every loaded week it falls in (and takes `oldId` out of all of them). */
+function placeEvent(ev, oldId = ev.id) {
+  edits += 1
+  const s = spanOf(ev)
+  for (const [week, data] of Object.entries(S.weeks)) {
+    let events = data.events.filter((e) => e.id !== oldId && e.id !== ev.id)
+    if (s.startMs < keyToMs(addDays(week, 7)) && s.endMs >= keyToMs(week)) events = [...events, ev]
+    S.weeks[week] = { ...data, events }
+  }
+}
+
+function dropEvent(id) {
+  edits += 1
+  for (const [week, data] of Object.entries(S.weeks)) S.weeks[week] = { ...data, events: data.events.filter((e) => e.id !== id) }
+}
+
+/** For a repeating event: which ones? Resolves 'single', 'future', 'all' or null (cancel). */
+function askSeries(verb) {
+  return new Promise((resolve) => {
+    S.ask = {
+      text: `${verb} a repeating event`,
+      choices: [
+        { label: 'Only this event', value: 'single' },
+        { label: 'This and following', value: 'future' },
+        { label: 'All events', value: 'all' }
+      ],
+      resolve: (v) => {
+        S.ask = null
+        resolve(v)
+        render()
+      }
+    }
+    render()
+  })
+}
+
+/** `shift`: { days, minutes, length } as logic.moved takes it. */
+async function moveEvent(ev, shift) {
+  const timing = moved(ev, shift, ZONE)
+  let mode
+  if (ev.masterEventId) {
+    mode = await askSeries('Move')
+    if (!mode) return render()
+  }
+  placeEvent({ ...ev, ...timing })
+  render()
+  const answer = await run(() => request('event.update', { ref: refOf(ev), patch: timing, mode }))
+  if (!answer) {
+    placeEvent(ev)
+    return render()
+  }
+  placeEvent(answer.event, ev.id)
+  if (answer.reload) await loadWeeks(true)
+  render()
+}
+
+// ---------- changing tasks ----------
+
+function keepTask(task) {
+  edits += 1
+  if (!S.tasks) S.tasks = []
+  S.tasks = S.tasks.filter((t) => t.id !== task.id)
+  S.done = S.done.filter((t) => t.id !== task.id)
+  if (isDone(task)) S.done = [task, ...S.done].slice(0, 30)
+  else S.tasks.push(task)
+}
+
+function findTask(id) {
+  return S.tasks?.find((t) => t.id === id) ?? S.done.find((t) => t.id === id) ?? null
+}
+
+/** Ticks or unticks a task; an event that is a scheduled task ticks its task. */
+async function toggleTask(id, eventOf) {
+  const task = findTask(id)
+  const wasDone = task ? isDone(task) : eventOf?.progress === 'completed'
+  if (task) keepTask({ ...task, progress: wasDone ? 'needs-action' : 'completed' })
+  if (eventOf) placeEvent({ ...eventOf, progress: wasDone ? 'needs-action' : 'completed' })
+  render()
+  const answer = await run(() => request(wasDone ? 'task.reopen' : 'task.close', { id }))
+  if (!answer) {
+    if (task) keepTask(task)
+    if (eventOf) placeEvent(eventOf)
+    return render()
+  }
+  keepTask(answer.task)
+  render()
+}
+
+async function moveTaskTo(task, day) {
+  if (taskDay(task) === day) return
+  const time = hasTime(task) ? task.due.slice(11, 16) : ''
+  const patch = dueOf(day, time, task.timeZone || ZONE)
+  keepTask({ ...task, ...patch })
+  render()
+  const answer = await run(() => request('task.update', { id: task.id, patch }))
+  keepTask(answer ? answer.task : task)
+  render()
+}
+
+async function addTask() {
+  const title = S.newTask.trim()
+  if (!title || S.adding) return
+  S.adding = true
+  try {
+    const answer = await run(() => request('task.create', { title, ...dueOf(S.newTaskDay, '', ZONE) }))
+    if (!answer) return
+    if (S.newTask.trim() === title) S.newTask = ''
+    const field = document.querySelector('[data-k="new-task"]')
+    if (field) field.value = S.newTask
+    keepTask(answer.task)
+  } finally {
+    S.adding = false
+    render()
+  }
+}
+
+// ---------- navigation ----------
+
+function setView(change) {
+  S.view = { ...S.view, ...change }
+  S.menu = null
+  saveView()
+  render()
+  if (S.view.tab === 'cal') void loadWeeks()
+  else void loadTasks()
+}
+
+function shift(n) {
+  setView({ start: addDays(S.view.start, n * S.view.days) })
+}
+
+function nextHalfHour() {
+  const step = 30 * MIN
+  return Math.ceil(Date.now() / step) * step
+}
+
+/** The calendar new events go to: the one picked last, else the first writable default. */
+function defaultCalendar() {
+  const cals = (S.cals?.calendars ?? []).filter((c) => c.writable)
+  let last
+  try {
+    last = localStorage.getItem('morgen.lastCal')
+  } catch {}
+  return cals.find((c) => c.id === last) ?? cals.find((c) => c.isDefault && !hidden().has(c.id)) ?? cals.find((c) => c.isDefault) ?? cals[0] ?? null
+}
+
+function openNewEvent(startMs, endMs, allDay = false) {
+  const cal = defaultCalendar()
+  if (!cal) {
+    S.error = 'No calendar you can write to.'
+    return render()
+  }
+  const draft = {
+    title: '',
+    calendarId: cal.id,
+    allDay,
+    date: dayKey(startMs),
+    endDate: allDay ? addDays(dayKey(endMs), -1) : dayKey(endMs),
+    startTime: hhmm(startMs),
+    endTime: hhmm(endMs),
+    location: '',
+    description: '',
+    guests: [],
+    videoCall: false,
+    guestInput: ''
+  }
+  S.page = { kind: 'event', ev: null, draft }
+  S.menu = null
+  S.deleteArmed = false
+  render()
+  focusSoon('ev-title')
+}
+
+function openEvent(ev) {
+  S.page = { kind: 'event', ev, draft: { ...draftOf(ev), guestInput: '' } }
+  S.menu = null
+  S.deleteArmed = false
+  render()
+  void loadBusy(false, S.page.draft.guests, [weekOf(S.page.draft.date)])
+}
+
+function openTask(task) {
+  const day = taskDay(task) ?? ''
+  S.page = {
+    kind: 'task',
+    task,
+    draft: {
+      title: task.title,
+      day,
+      time: hasTime(task) ? task.due.slice(11, 16) : '',
+      priority: task.priority || 0,
+      estimate: task.estimatedDuration || '',
+      description: task.description || ''
+    }
+  }
+  S.menu = null
+  S.deleteArmed = false
+  render()
+}
+
+function openNewTask(day = '') {
+  S.page = { kind: 'task', task: null, draft: { title: '', day, time: '', priority: 0, estimate: '', description: '' } }
+  S.menu = null
+  render()
+  focusSoon('task-title')
+}
+
+function closePage() {
+  S.page = null
+  S.deleteArmed = false
+  render()
+}
+
+function focusSoon(key) {
+  setTimeout(() => document.querySelector(`[data-k="${key}"]`)?.focus(), 0)
+}
+
+function openLink(url) {
+  if (/^https?:\/\//.test(url || '')) void orca.shell?.openExternal(url)
+}
+
+// ---------- the connect screen ----------
+
+function connectScreen() {
+  const connect = async () => {
+    const key = S.key.trim()
+    if (!key) return
+    const answer = await run(() => request('auth.connect', { key }))
+    if (!answer) return
+    S.key = ''
+    S.auth = answer
+    S.weeks = {}
+    S.tasks = null
+    await loadCals()
+    void loadWeeks()
+    void loadTasks()
+  }
+  return h(
+    'div',
+    { class: 'page' },
+    h(
+      'div',
+      { class: 'body connect' },
+      h('div', { class: 'connect-mark' }, icon('calendar')),
+      h('h1', null, 'Connect Morgen'),
+      h('p', { class: 'muted' }, 'The panel reads and writes your Morgen calendars and tasks with your Morgen API key.'),
+      h(
+        'ol',
+        { class: 'steps' },
+        h(
+          'li',
+          null,
+          h('span', null, 'Open the Morgen developer page and sign in.'),
+          h('button', { class: 'btn', onclick: () => openLink(API_PAGE) }, icon('external'), 'Open platform.morgen.so')
+        ),
+        h('li', null, 'Copy your API key there (create one if you have none).'),
+        h(
+          'li',
+          null,
+          h('span', null, 'Paste it here:'),
+          h('input', {
+            key: 'api-key',
+            keep: true,
+            class: 'field',
+            type: 'password',
+            placeholder: 'Morgen API key',
+            autocomplete: 'off',
+            spellcheck: 'false',
+            'aria-label': 'Morgen API key',
+            value: S.key,
+            oninput: (e) => (S.key = e.target.value),
+            onkeydown: (e) => e.key === 'Enter' && connect()
+          }),
+          h('button', { class: 'btn primary', disabled: busyNow(), onclick: connect }, busyNow() ? 'Checking…' : 'Connect')
+        )
+      ),
+      S.error ? h('div', { class: 'error' }, icon('alert'), S.error) : null,
+      h(
+        'p',
+        { class: 'muted small' },
+        'The key stays on this computer, in the system keychain. If you use the Morgen MCP in Claude, it is the same key as MORGEN_API_KEY there.'
+      )
+    )
+  )
+}
+
+// ---------- the main screen ----------
+
+function header() {
+  const days = shownDays()
+  const isToday = days.includes(today())
+  const openCount = S.tasks ? S.tasks.filter((t) => !isDone(t)).length : null
+  return h(
+    'div',
+    { class: 'head' },
+    h(
+      'div',
+      { class: 'row' },
+      h('button', { class: 'btn small' + (isToday && S.view.start === today() ? ' quiet' : ''), onclick: () => setView({ start: today() }) }, 'Today'),
+      h('button', { class: 'icon-btn', 'aria-label': 'Previous', onclick: () => shift(-1) }, icon('left')),
+      h('button', { class: 'icon-btn', 'aria-label': 'Next', onclick: () => shift(1) }, icon('right')),
+      h('div', { class: 'range' }, rangeLabel(S.view.start, S.view.days)),
+      h(
+        'div',
+        { class: 'seg', role: 'group', 'aria-label': 'Days shown' },
+        h('button', { class: S.view.days === 1 ? 'on' : '', onclick: () => setView({ days: 1, tab: 'cal' }) }, '1D'),
+        h('button', { class: S.view.days === 3 ? 'on' : '', onclick: () => setView({ days: 3, tab: 'cal' }) }, '3D')
+      )
+    ),
+    h(
+      'div',
+      { class: 'row' },
+      h(
+        'div',
+        { class: 'tabs' },
+        h('button', { class: S.view.tab === 'cal' ? 'on' : '', onclick: () => setView({ tab: 'cal' }) }, 'Calendar'),
+        h('button', { class: S.view.tab === 'tasks' ? 'on' : '', onclick: () => setView({ tab: 'tasks' }) }, 'Tasks', openCount ? h('span', { class: 'count' }, openCount) : null)
+      ),
+      h('div', { class: 'grow' }),
+      h(
+        'button',
+        { class: 'icon-btn' + (S.menu === 'people' ? ' on' : ''), 'aria-label': 'Availability', title: 'Availability of people', onclick: (e) => toggleMenu(e, 'people') },
+        icon('users'),
+        S.people.length ? h('span', { class: 'dot-count' }, S.people.length) : null
+      ),
+      h('button', { class: 'icon-btn' + (S.menu === 'cals' ? ' on' : ''), 'aria-label': 'Calendars', title: 'Calendars shown', onclick: (e) => toggleMenu(e, 'cals') }, icon('layers')),
+      h(
+        'button',
+        { class: 'icon-btn' + (busyNow() ? ' spin' : ''), 'aria-label': 'Refresh', title: 'Read Morgen again', onclick: () => refresh() },
+        icon('refresh')
+      ),
+      h('button', { class: 'icon-btn accent' + (S.menu === 'add' ? ' on' : ''), 'aria-label': 'New', title: 'New event or task', onclick: (e) => toggleMenu(e, 'add') }, icon('plus'))
+    )
+  )
+}
+
+function refresh() {
+  if (S.view.tab === 'cal') void loadWeeks(true)
+  void loadTasks(true)
+}
+
+function toggleMenu(e, name) {
+  e.stopPropagation()
+  S.menu = S.menu === name ? null : name
+  S.personError = null
+  render()
+  if (S.menu === 'people') focusSoon('person')
+}
+
+function menuPanel() {
+  if (!S.menu) return null
+  const stop = (e) => e.stopPropagation()
+  if (S.menu === 'add') {
+    return h(
+      'div',
+      { class: 'menu', onclick: stop },
+      h('button', { class: 'menu-item', onclick: () => openNewEvent(nextHalfHour(), nextHalfHour() + 30 * MIN) }, icon('calendar'), 'New event'),
+      h('button', { class: 'menu-item', onclick: () => openNewTask() }, icon('check'), 'New task')
+    )
+  }
+  if (S.menu === 'cals') {
+    const off = hidden()
+    const byAccount = new Map()
+    for (const c of [...(S.cals?.calendars ?? [])].sort((a, b) => a.sortOrder - b.sortOrder)) {
+      const label = c.accountEmail || (c.provider === 'google' ? 'Google' : c.provider === 'o365' ? 'Outlook' : c.provider || 'Account')
+      if (!byAccount.has(c.accountId)) byAccount.set(c.accountId, { label, cals: [] })
+      byAccount.get(c.accountId).cals.push(c)
+    }
+    const toggle = async (c) => {
+      const next = off.has(c.id) ? [...off].filter((x) => x !== c.id) : [...off, c.id]
+      S.cals = { ...S.cals, hidden: next }
+      render()
+      const answer = await run(() => request('cals.hide', { hidden: next }), true)
+      if (answer) S.cals = { ...S.cals, hidden: answer.hidden }
+      void loadWeeks()
+    }
+    return h(
+      'div',
+      { class: 'menu wide', onclick: stop },
+      h('div', { class: 'menu-title' }, 'Calendars shown'),
+      [...byAccount.values()].map((group) =>
+        h(
+          'div',
+          { class: 'menu-group' },
+          h('div', { class: 'menu-sub' }, group.label),
+          group.cals.map((c) =>
+            h(
+              'label',
+              { class: 'cal-row' },
+              h('input', { type: 'checkbox', checked: !off.has(c.id), onchange: () => toggle(c), style: { accentColor: c.color } }),
+              h('span', { class: 'swatch', style: { background: c.color } }),
+              h('span', { class: 'cal-name' }, c.name),
+              c.writable ? null : h('span', { class: 'tag' }, 'read-only')
+            )
+          )
+        )
+      ),
+      h('button', { class: 'linkish', onclick: () => loadCals(true).then(() => loadWeeks()) }, 'Read the calendar list again')
+    )
+  }
+  if (S.menu === 'people') {
+    const add = async () => {
+      const email = S.personInput.trim().toLowerCase()
+      if (!isEmail(email)) {
+        S.personError = 'Type an email address.'
+        return render()
+      }
+      if (S.people.includes(email)) {
+        S.personInput = ''
+        const field = document.querySelector('[data-k="person"]')
+        if (field) field.value = ''
+        return render()
+      }
+      const answer = await run(() => request('people.save', { people: [...S.people, email] }), true)
+      if (!answer) return
+      S.people = answer.people
+      S.personInput = ''
+      S.personError = null
+      const field = document.querySelector('[data-k="person"]')
+      if (field) field.value = ''
+      render()
+      void loadBusy()
+    }
+    const remove = async (email) => {
+      const answer = await run(() => request('people.save', { people: S.people.filter((p) => p !== email) }), true)
+      if (answer) S.people = answer.people
+      render()
+    }
+    return h(
+      'div',
+      { class: 'menu wide', onclick: stop },
+      h('div', { class: 'menu-title' }, 'Availability'),
+      h('p', { class: 'muted small' }, 'When someone is busy, a bar in their colour shows at the right of each day. Hover it for the time.'),
+      h(
+        'div',
+        { class: 'inline' },
+        h('input', {
+          key: 'person',
+          keep: true,
+          class: 'field',
+          type: 'email',
+          list: 'known-people',
+          placeholder: 'name@company.com',
+          'aria-label': 'Email of a person',
+          value: S.personInput,
+          oninput: (e) => (S.personInput = e.target.value),
+          onkeydown: (e) => e.key === 'Enter' && add()
+        }),
+        h('button', { class: 'btn primary', onclick: add }, 'Add')
+      ),
+      knownPeople(),
+      S.personError ? h('div', { class: 'error small' }, S.personError) : null,
+      S.people.map((email, i) => {
+        const state = busyOf(email, shownDays())
+        return h(
+          'div',
+          { class: 'person-row' },
+          h('span', { class: 'avatar', style: { background: personColor(i) } }, initials(email)),
+          h('div', { class: 'person-text' }, h('div', null, nameOf(email)), h('div', { class: 'muted small' }, state.error ? state.error : email)),
+          h('button', { class: 'icon-btn', 'aria-label': `Remove ${email}`, onclick: () => remove(email) }, icon('x'))
+        )
+      }),
+      S.people.length ? null : h('p', { class: 'muted small' }, 'Works for people whose calendar your Google account can see (most colleagues in the same company).')
+    )
+  }
+  return null
+}
+
+/** Everyone seen in loaded events, for autocomplete. */
+function knownPeople() {
+  const seen = new Set()
+  for (const ev of allEvents()) for (const p of ev.participants) if (p.email && !p.self && !p.email.includes('resource.calendar')) seen.add(p.email.toLowerCase())
+  return h('datalist', { id: 'known-people' }, [...seen].sort().slice(0, 300).map((e) => h('option', { value: e })))
+}
+
+function errorBar() {
+  const lines = []
+  if (S.error) lines.push(S.error)
+  if (S.view.tab === 'cal') {
+    const names = new Map((S.cals?.calendars ?? []).map((c) => [c.accountId, c.accountEmail || c.provider]))
+    for (const w of weeksFor(S.view.start, S.view.days))
+      for (const [acc, msg] of Object.entries(S.weeks[w]?.errors ?? {})) lines.push(`${names.get(acc) ?? 'An account'}: ${msg}`)
+  }
+  if (!lines.length) return null
+  return h(
+    'div',
+    { class: 'error bar' },
+    icon('alert'),
+    h('span', null, [...new Set(lines)].join(' · ')),
+    h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: () => ((S.error = null), render()) }, icon('x'))
+  )
+}
+
+// ---------- the calendar ----------
+
+function eventColor(ev) {
+  return calsById().get(ev.calendarId)?.color ?? '#8a8f98'
+}
+
+function canWrite(ev) {
+  return !!calsById().get(ev.calendarId)?.writable
+}
+
+const declined = (ev) => ev.participants.some((p) => p.self && p.status === 'declined')
+
+function calendarView() {
+  const days = shownDays()
+  const events = visibleEvents()
+  const perDay = days.map((d) => eventsOnDay(events, d))
+  const tasksByDay = new Map()
+  for (const t of [...(S.tasks ?? []), ...S.done]) {
+    const d = taskDay(t)
+    if (!d) continue
+    if (!tasksByDay.has(d)) tasksByDay.set(d, [])
+    tasksByDay.get(d).push(t)
+  }
+  const overdue = (S.tasks ?? []).filter((t) => !isDone(t) && taskDay(t) && taskDay(t) < today()).length
+  const loading = !weeksFor(S.view.start, S.view.days).every((w) => S.weeks[w])
+  const people = S.people.map((email, i) => ({ email, color: personColor(i), ...busyOf(email, days) }))
+  const barSpace = people.length * BAR_PX + (people.length ? 2 : 0)
+
+  return h(
+    'div',
+    { class: 'cal days-' + S.view.days },
+    h(
+      'div',
+      { class: 'days-head' },
+      h('div', { class: 'gutter' }),
+      days.map((d) =>
+        h(
+          'div',
+          { class: 'day-head' + (d === today() ? ' today' : '') },
+          h('span', { class: 'wd' }, weekdayOf(d)),
+          h('span', { class: 'dn' }, String(Number(d.slice(8))))
+        )
+      )
+    ),
+    h(
+      'div',
+      { class: 'allday' },
+      h('div', { class: 'gutter small muted' }, 'all-day'),
+      days.map((d, i) =>
+        h(
+          'div',
+          { class: 'allday-cell', 'data-day': d, ondblclick: (e) => e.target === e.currentTarget && openNewEvent(keyToMs(d), keyToMs(addDays(d, 1)), true) },
+          d === today() && overdue ? h('button', { class: 'chip overdue', onclick: () => setView({ tab: 'tasks' }) }, icon('alert'), `${overdue} overdue`) : null,
+          perDay[i].allDay.map(({ ev }) => allDayChip(ev)),
+          (tasksByDay.get(d) ?? []).map((t) => taskChip(t))
+        )
+      )
+    ),
+    h(
+      'div',
+      {
+        class: 'grid-scroll',
+        key: 'grid',
+        onscroll: (e) => (S.gridTop = e.currentTarget.scrollTop)
+      },
+      h(
+        'div',
+        { class: 'grid', style: { height: 24 * HOUR_PX + 'px' } },
+        h('div', { class: 'hours' }, Array.from({ length: 24 }, (_, hr) => h('div', { class: 'hour', style: { top: hr * HOUR_PX + 'px' } }, hr ? `${String(hr).padStart(2, '0')}:00` : ''))),
+        days.map((d, i) => dayColumn(d, perDay[i].timed, people, barSpace))
+      )
+    ),
+    loading && !busyNow() ? null : null
+  )
+}
+
+function allDayChip(ev) {
+  const color = eventColor(ev)
+  return h(
+    'div',
+    {
+      class: 'chip event' + (declined(ev) ? ' declined' : ''),
+      style: { '--c': color },
+      title: ev.title,
+      onpointerdown: (e) => startChipDrag(e, { kind: 'event', ev })
+    },
+    h('span', { class: 'chip-text' }, ev.title || '(no title)')
+  )
+}
+
+function taskChip(t) {
+  const done = isDone(t)
+  return h(
+    'div',
+    {
+      class: 'chip task' + (done ? ' done' : ''),
+      title: t.title,
+      onpointerdown: (e) => startChipDrag(e, { kind: 'task', task: t })
+    },
+    h('button', { class: 'tick' + (done ? ' on' : ''), 'aria-label': done ? 'Mark as not done' : 'Mark as done', onpointerdown: (e) => e.stopPropagation(), onclick: () => toggleTask(t.id) }, done ? icon('check') : null),
+    h('span', { class: 'chip-text' }, (hasTime(t) ? t.due.slice(11, 16) + ' ' : '') + t.title)
+  )
+}
+
+function dayColumn(day, timed, people, barSpace) {
+  const placed = layout(timed)
+  const now = Date.now()
+  const col = h('div', {
+    class: 'col' + (day === today() ? ' today' : ''),
+    'data-day': day,
+    style: { '--bars': barSpace + 'px' },
+    onpointerdown: (e) => e.target === e.currentTarget && startCreateDrag(e, day)
+  })
+  // People's busy bars, one thin lane each at the right edge.
+  people.forEach((p, i) => {
+    for (const b of p.blocks) {
+      const from = minutesInDay(b.startMs, day)
+      const to = minutesInDay(b.endMs, day)
+      if (to <= from) continue
+      col.append(
+        h('div', {
+          class: 'busy-bar',
+          title: `${nameOf(p.email)} busy ${hhmm(b.startMs)}–${hhmm(b.endMs)}${b.title ? ': ' + b.title : ''}`,
+          style: {
+            top: (from / 60) * HOUR_PX + 'px',
+            height: Math.max(3, ((to - from) / 60) * HOUR_PX) + 'px',
+            right: (people.length - 1 - i) * BAR_PX + 1 + 'px',
+            width: BAR_PX - 1 + 'px',
+            background: p.color
+          }
+        })
+      )
+    }
+  })
+  for (const item of placed) col.append(eventBlock(item, day))
+  if (day === today()) col.append(h('div', { class: 'now', style: { top: (minutesInDay(now, day) / 60) * HOUR_PX + 'px' } }))
+  return col
+}
+
+function eventBlock(item, day) {
+  const { ev, from, to, col, cols } = item
+  const top = (minutesInDay(from, day) / 60) * HOUR_PX
+  const height = Math.max(16, ((minutesInDay(to, day) - minutesInDay(from, day)) / 60) * HOUR_PX - 1)
+  const color = eventColor(ev)
+  const writable = canWrite(ev)
+  const short = height < 30
+  const mid = !short && height < 46
+  const taskDone = ev.taskId && ev.progress === 'completed'
+  const el = h(
+    'div',
+    {
+      class: 'ev' + (declined(ev) ? ' declined' : '') + (ev.free ? ' free' : '') + (short ? ' short' : '') + (mid ? ' mid' : '') + (taskDone ? ' done' : '') + (writable ? '' : ' locked'),
+      style: {
+        top: top + 'px',
+        height: height + 'px',
+        left: `calc((100% - var(--bars)) * ${col / cols})`,
+        width: `calc((100% - var(--bars)) / ${cols} - 2px)`,
+        '--c': color
+      },
+      title: `${ev.title || '(no title)'}\n${hhmm(item.span.startMs)}–${hhmm(item.span.endMs)}`,
+      onpointerdown: (e) => startEventDrag(e, ev, item)
+    },
+    h(
+      'div',
+      { class: 'ev-title' },
+      ev.taskId
+        ? h('button', { class: 'tick small' + (taskDone ? ' on' : ''), 'aria-label': 'Done', onpointerdown: (e) => e.stopPropagation(), onclick: () => toggleTask(ev.taskId, ev) }, taskDone ? icon('check') : null)
+        : null,
+      ev.masterEventId ? icon('repeat', 'mini') : null,
+      h('span', null, ev.title || '(no title)'),
+      short ? h('span', { class: 'ev-time inline-time' }, hhmm(item.span.startMs)) : null
+    ),
+    short ? null : h('div', { class: 'ev-time' }, `${hhmm(item.span.startMs)} – ${hhmm(item.span.endMs)}`),
+    writable && !short ? h('div', { class: 'ev-resize' }) : null
+  )
+  return el
+}
+
+// ---------- dragging ----------
+
+let drag = null
+let renderWanted = false
+
+function snapMinutes(px) {
+  return Math.round((px / HOUR_PX) * 60 / SNAP) * SNAP
+}
+
+/** Which shown day is under clientX (index), from the column rects. */
+function dayIndexAt(x) {
+  const cols = [...document.querySelectorAll('.grid .col')]
+  for (let i = 0; i < cols.length; i++) {
+    const r = cols[i].getBoundingClientRect()
+    if (x >= r.left && x < r.right) return i
+  }
+  const first = cols[0]?.getBoundingClientRect()
+  return first && x < first.left ? 0 : cols.length - 1
+}
+
+function startEventDrag(e, ev, item) {
+  if (e.button !== 0) return
+  e.preventDefault()
+  const el = e.currentTarget
+  const resize = e.target.classList.contains('ev-resize')
+  const days = shownDays()
+  const startDay = days.indexOf(dayKey(item.from))
+  drag = { kind: resize ? 'resize' : 'move', ev, el, x: e.clientX, y: e.clientY, moved: false, startDay, dayDelta: 0, minutes: 0, item }
+  el.setPointerCapture(e.pointerId)
+  const label = el.querySelector('.ev-time')
+  const onMove = (m) => {
+    const dx = m.clientX - drag.x
+    const dy = m.clientY - drag.y
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return
+    if (!canWrite(ev)) return
+    drag.moved = true
+    el.classList.add('dragging')
+    if (drag.kind === 'move') {
+      drag.minutes = snapMinutes(dy)
+      drag.dayDelta = S.view.days > 1 ? dayIndexAt(m.clientX) - startDay : 0
+      const colWidth = el.parentElement.getBoundingClientRect().width
+      el.style.transform = `translate(${drag.dayDelta * colWidth}px, ${(drag.minutes / 60) * HOUR_PX}px)`
+      const s = shiftDays(item.span.startMs, drag.dayDelta) + drag.minutes * MIN
+      if (label) label.textContent = `${hhmm(s)} – ${hhmm(s + item.span.endMs - item.span.startMs)}`
+    } else {
+      const length = Math.max(SNAP, Math.round((item.span.endMs - item.span.startMs) / MIN) + snapMinutes(dy))
+      drag.minutes = length
+      el.style.height = Math.max(16, (length / 60) * HOUR_PX - 1) + 'px'
+      if (label) label.textContent = `${hhmm(item.span.startMs)} – ${hhmm(item.span.startMs + length * MIN)}`
+    }
+  }
+  const onUp = () => {
+    el.removeEventListener('pointermove', onMove)
+    el.removeEventListener('pointerup', onUp)
+    el.removeEventListener('pointercancel', onUp)
+    const d = drag
+    drag = null
+    if (!d.moved) {
+      if (renderWanted) render()
+      return openEvent(ev)
+    }
+    if (d.kind === 'move') {
+      if (!d.minutes && !d.dayDelta) return render()
+      void moveEvent(ev, { days: d.dayDelta, minutes: d.minutes })
+    } else {
+      const length = d.minutes * MIN
+      if (length === item.span.endMs - item.span.startMs) return render()
+      void moveEvent(ev, { length })
+    }
+  }
+  el.addEventListener('pointermove', onMove)
+  el.addEventListener('pointerup', onUp)
+  el.addEventListener('pointercancel', onUp)
+}
+
+/** Press and drag on an empty part of a day: the new event's time. A plain click: 30 min. */
+function startCreateDrag(e, day) {
+  if (e.button !== 0) return
+  const col = e.currentTarget
+  const rect = col.getBoundingClientRect()
+  const y0 = e.clientY - rect.top
+  const startMin = Math.floor(((y0 / HOUR_PX) * 60) / SNAP) * SNAP
+  const ghost = h('div', { class: 'ev ghost', style: { top: (startMin / 60) * HOUR_PX + 'px', height: HOUR_PX / 2 - 1 + 'px', left: '0', width: 'calc(100% - var(--bars) - 2px)' } }, h('div', { class: 'ev-time' }, ''))
+  let endMin = startMin + 30
+  const show = () => {
+    const a = Math.min(startMin, endMin)
+    const b = Math.max(startMin + SNAP, endMin)
+    ghost.style.top = (a / 60) * HOUR_PX + 'px'
+    ghost.style.height = ((b - a) / 60) * HOUR_PX - 1 + 'px'
+    ghost.firstChild.textContent = `${hhmm(atLocal(day, a))} – ${hhmm(atLocal(day, b))}`
+  }
+  drag = { kind: 'create', moved: false }
+  col.setPointerCapture(e.pointerId)
+  const onMove = (m) => {
+    const y = m.clientY - rect.top
+    if (!drag.moved && Math.abs(y - y0) < 6) return
+    if (!drag.moved) col.append(ghost)
+    drag.moved = true
+    endMin = Math.max(0, Math.min(24 * 60, Math.round(((y / HOUR_PX) * 60) / SNAP) * SNAP))
+    show()
+  }
+  const onUp = () => {
+    col.removeEventListener('pointermove', onMove)
+    col.removeEventListener('pointerup', onUp)
+    col.removeEventListener('pointercancel', onUp)
+    const moved = drag.moved
+    drag = null
+    ghost.remove()
+    const a = moved ? Math.min(startMin, endMin) : startMin
+    const b = moved ? Math.max(startMin + SNAP, endMin) : startMin + 30
+    openNewEvent(atLocal(day, a), atLocal(day, b))
+  }
+  col.addEventListener('pointermove', onMove)
+  col.addEventListener('pointerup', onUp)
+  col.addEventListener('pointercancel', onUp)
+}
+
+/** All-day chips (events and tasks) move between days by dragging; a click opens them. */
+function startChipDrag(e, what) {
+  if (e.button !== 0) return
+  const chip = e.currentTarget
+  const x0 = e.clientX
+  const y0 = e.clientY
+  let float = null
+  drag = { kind: 'chip', moved: false }
+  chip.setPointerCapture(e.pointerId)
+  const onMove = (m) => {
+    if (!drag.moved && Math.hypot(m.clientX - x0, m.clientY - y0) < 5) return
+    if (what.kind === 'event' && !canWrite(what.ev)) return
+    if (!drag.moved) {
+      float = chip.cloneNode(true)
+      float.classList.add('floating')
+      float.style.width = chip.getBoundingClientRect().width + 'px'
+      document.body.append(float)
+      chip.classList.add('dragging')
+    }
+    drag.moved = true
+    float.style.left = m.clientX - 20 + 'px'
+    float.style.top = m.clientY - 10 + 'px'
+  }
+  const onUp = (u) => {
+    chip.removeEventListener('pointermove', onMove)
+    chip.removeEventListener('pointerup', onUp)
+    chip.removeEventListener('pointercancel', onUp)
+    const moved = drag.moved
+    drag = null
+    float?.remove()
+    chip.classList.remove('dragging')
+    if (!moved) return what.kind === 'event' ? openEvent(what.ev) : openTask(what.task)
+    const target = document.elementFromPoint(u.clientX, u.clientY)?.closest('[data-day]')
+    const day = target?.dataset.day
+    if (!day) return render()
+    if (what.kind === 'task') return void moveTaskTo(what.task, day)
+    const from = dayKey(spanOf(what.ev).startMs)
+    if (day === from) return render()
+    void moveEvent(what.ev, { days: daysBetween(from, day) })
+  }
+  chip.addEventListener('pointermove', onMove)
+  chip.addEventListener('pointerup', onUp)
+  chip.addEventListener('pointercancel', onUp)
+}
+
+// ---------- tasks ----------
+
+const PRIORITIES = [
+  { value: 0, label: 'No priority' },
+  { value: 1, label: 'High' },
+  { value: 5, label: 'Medium' },
+  { value: 9, label: 'Low' }
+]
+
+function priorityClass(p) {
+  if (!p) return ''
+  if (p <= 3) return ' p-high'
+  if (p <= 6) return ' p-med'
+  return ' p-low'
+}
+
+function tasksView() {
+  if (!S.tasks) return h('div', { class: 'body' }, h('p', { class: 'muted center' }, busyNow() ? 'Loading tasks…' : 'No tasks loaded.'))
+  const t = today()
+  const s = taskSections(S.tasks, t)
+  const section = (title, list, cls = '') =>
+    list.length ? h('div', { class: 'section' }, h('div', { class: 'section-title' + cls }, title, h('span', { class: 'muted' }, ` ${list.length}`)), list.map((x) => taskRow(x, t))) : null
+  return h(
+    'div',
+    { class: 'body', key: 'body' },
+    h(
+      'div',
+      { class: 'add-task' },
+      h('input', {
+        key: 'new-task',
+        keep: true,
+        class: 'field',
+        placeholder: 'Add a task, then Enter',
+        'aria-label': 'New task',
+        value: S.newTask,
+        oninput: (e) => (S.newTask = e.target.value),
+        onkeydown: (e) => e.key === 'Enter' && !e.isComposing && addTask()
+      }),
+      h(
+        'select',
+        { class: 'field mini', 'aria-label': 'Due', onchange: (e) => ((S.newTaskDay = e.target.value), render()) },
+        h('option', { value: '', selected: !S.newTaskDay }, 'No date'),
+        h('option', { value: t, selected: S.newTaskDay === t }, 'Today'),
+        h('option', { value: addDays(t, 1), selected: S.newTaskDay === addDays(t, 1) }, 'Tomorrow')
+      )
+    ),
+    section('Overdue', s.overdue, ' red'),
+    section('Today', s.today),
+    section('Upcoming', s.upcoming),
+    section('No date', s.nodate),
+    S.done.length ? section('Done here', S.done) : null,
+    S.tasksCapped ? h('p', { class: 'muted small' }, 'Morgen sends at most 100 open tasks: some may be missing here.') : null,
+    !s.overdue.length && !s.today.length && !s.upcoming.length && !s.nodate.length ? h('p', { class: 'muted center' }, 'No open tasks.') : null
+  )
+}
+
+function taskRow(task, t) {
+  const done = isDone(task)
+  const overdue = !done && taskDay(task) && taskDay(task) < t
+  return h(
+    'div',
+    { class: 'task-row' + (done ? ' done' : '') },
+    h('button', { class: 'tick' + (done ? ' on' : '') + priorityClass(task.priority), 'aria-label': done ? 'Mark as not done' : 'Mark as done', onclick: () => toggleTask(task.id) }, done ? icon('check') : null),
+    h(
+      'button',
+      { class: 'task-main', onclick: () => openTask(task) },
+      h('div', { class: 'task-title' }, task.title || '(no title)'),
+      task.due || task.estimatedDuration
+        ? h(
+            'div',
+            { class: 'task-meta' + (overdue ? ' red' : '') },
+            task.due ? dueLabel(task, t) : null,
+            task.estimatedDuration ? h('span', { class: 'muted' }, (task.due ? ' · ' : '') + shortDuration(task.estimatedDuration)) : null,
+            task.scheduled ? h('span', { class: 'muted' }, ' · planned') : null
+          )
+        : null
+    )
+  )
+}
+
+function shortDuration(iso) {
+  const ms = parseDuration(iso)
+  const h_ = Math.floor(ms / HOUR)
+  const m = Math.round((ms % HOUR) / MIN)
+  return h_ ? `${h_}h${m ? ` ${m}m` : ''}` : `${m}m`
+}
+
+// ---------- the event page ----------
+
+function eventPage() {
+  const { ev, draft: d } = S.page
+  const cals = (S.cals?.calendars ?? []).filter((c) => c.writable || (ev && c.id === ev.calendarId))
+  const cal = calsById().get(d.calendarId)
+  const readOnly = ev ? !canWrite(ev) : false
+  const set = (change, again = true) => {
+    Object.assign(d, change)
+    if (again) render()
+  }
+  const span = draftSpan(d)
+  const lengthMin = Math.round((span.endMs - span.startMs) / MIN)
+
+  const save = async () => {
+    if (!d.title.trim()) {
+      S.error = 'Give the event a title.'
+      return render()
+    }
+    addGuest(d)
+    if (!ev) {
+      const timing = timingOf(span, ZONE)
+      const answer = await run(() =>
+        request('event.create', {
+          accountId: cal.accountId,
+          calendarId: cal.id,
+          title: d.title,
+          start: timing.start,
+          timeZone: timing.timeZone,
+          duration: timing.duration,
+          allDay: timing.allDay,
+          description: d.description,
+          location: d.location,
+          invite: d.guests,
+          videoCall: d.videoCall
+        })
+      )
+      if (!answer) return
+      try {
+        localStorage.setItem('morgen.lastCal', cal.id)
+      } catch {}
+      placeEvent(answer.event)
+      return closePage()
+    }
+    const patch = eventPatch(ev, d, ZONE)
+    if (!patch) return closePage()
+    let mode
+    if (ev.masterEventId) {
+      mode = await askSeries('Change')
+      if (!mode) return
+    }
+    const answer = await run(() => request('event.update', { ref: refOf(ev), patch, mode }))
+    if (!answer) return
+    placeEvent(answer.event, ev.id)
+    closePage()
+    if (answer.reload) void loadWeeks(true)
+  }
+
+  const remove = async () => {
+    if (!S.deleteArmed) {
+      S.deleteArmed = true
+      return render()
+    }
+    let mode
+    if (ev.masterEventId) {
+      mode = await askSeries('Delete')
+      if (!mode) return
+    }
+    const answer = await run(() => request('event.delete', { ref: refOf(ev), mode }))
+    if (!answer) return
+    dropEvent(ev.id)
+    closePage()
+    if (mode && mode !== 'single') void loadWeeks(true)
+  }
+
+  const statusIcon = (email) => {
+    const p = ev?.participants.find((x) => x.email.toLowerCase() === email)
+    if (!p) return h('span', { class: 'rsvp new', title: 'Will be invited' }, 'new')
+    if (p.status === 'accepted') return h('span', { class: 'rsvp yes', title: 'Accepted' }, icon('check'))
+    if (p.status === 'declined') return h('span', { class: 'rsvp no', title: 'Declined' }, icon('x'))
+    if (p.status === 'tentative') return h('span', { class: 'rsvp maybe', title: 'Maybe' }, '?')
+    return h('span', { class: 'rsvp wait', title: 'No answer yet' }, '…')
+  }
+
+  return h(
+    'div',
+    { class: 'page sheet' },
+    h(
+      'div',
+      { class: 'head' },
+      h(
+        'div',
+        { class: 'row' },
+        h('button', { class: 'icon-btn', 'aria-label': 'Back', onclick: closePage }, icon('back')),
+        h('div', { class: 'range' }, ev ? 'Event' : 'New event'),
+        h('div', { class: 'grow' }),
+        ev && ev.meet ? h('button', { class: 'btn small', onclick: () => openLink(ev.meet) }, icon('video'), 'Join') : null,
+        ev && !readOnly
+          ? h('button', { class: 'icon-btn' + (S.deleteArmed ? ' danger-on' : ''), 'aria-label': 'Delete event', title: S.deleteArmed ? 'Press again to delete' : 'Delete', onclick: remove }, icon('trash'), S.deleteArmed ? h('span', { class: 'small' }, 'Delete?') : null)
+          : null
+      )
+    ),
+    errorBar(),
+    h(
+      'div',
+      { class: 'body form', key: 'body' },
+      readOnly ? h('div', { class: 'note' }, icon('alert'), 'This calendar is read-only for you.') : null,
+      h('input', {
+        key: 'ev-title',
+        keep: true,
+        class: 'title-field',
+        placeholder: 'Title',
+        'aria-label': 'Title',
+        value: d.title,
+        disabled: readOnly,
+        oninput: (e) => set({ title: e.target.value }, false),
+        onkeydown: (e) => e.key === 'Enter' && !e.isComposing && save()
+      }),
+      h(
+        'label',
+        { class: 'line' },
+        h('span', { class: 'swatch', style: { background: cal?.color ?? '#888' } }),
+        h(
+          'select',
+          { class: 'field', 'aria-label': 'Calendar', disabled: !!ev, onchange: (e) => set({ calendarId: e.target.value }) },
+          cals.map((c) => h('option', { value: c.id, selected: c.id === d.calendarId }, `${c.name}${c.accountEmail && c.accountEmail !== c.name ? ' · ' + c.accountEmail : ''}`))
+        )
+      ),
+      h(
+        'div',
+        { class: 'line' },
+        icon('clock', 'lead'),
+        h('input', { class: 'field date', type: 'date', 'aria-label': 'Date', value: d.date, disabled: readOnly, onchange: (e) => e.target.value && (set({ date: e.target.value, endDate: d.endDate < e.target.value ? e.target.value : d.endDate }), loadForDraft()) }),
+        d.allDay
+          ? [h('span', { class: 'muted' }, '→'), h('input', { class: 'field date', type: 'date', 'aria-label': 'End date', value: d.endDate, min: d.date, disabled: readOnly, onchange: (e) => e.target.value && set({ endDate: e.target.value }) })]
+          : [
+              h('input', { class: 'field time', type: 'time', step: '300', 'aria-label': 'Start', value: d.startTime, disabled: readOnly, onchange: (e) => e.target.value && keepLength(d, e.target.value) }),
+              h('span', { class: 'muted' }, '–'),
+              h('input', { class: 'field time', type: 'time', step: '300', 'aria-label': 'End', value: d.endTime, disabled: readOnly, onchange: (e) => e.target.value && set({ endTime: e.target.value }) })
+            ]
+      ),
+      h(
+        'div',
+        { class: 'line wrap' },
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.allDay, disabled: readOnly, onchange: (e) => set({ allDay: e.target.checked }) }), 'All day'),
+        d.allDay
+          ? null
+          : [15, 30, 45, 60, 90, 120].map((m) =>
+              h('button', { class: 'pill' + (lengthMin === m ? ' on' : ''), disabled: readOnly, onclick: () => set({ endTime: hhmm(span.startMs + m * MIN) }) }, m < 60 ? `${m}m` : `${m / 60}h`.replace('.5h', 'h30'))
+            )
+      ),
+      h('div', { class: 'label' }, icon('users', 'lead'), 'Guests'),
+      h(
+        'div',
+        { class: 'guests' },
+        d.guests.map((email) =>
+          h(
+            'span',
+            { class: 'guest' },
+            statusIcon(email),
+            h('span', { class: 'guest-name', title: email }, email),
+            readOnly ? null : h('button', { class: 'x', 'aria-label': `Remove ${email}`, onclick: () => (set({ guests: d.guests.filter((g) => g !== email) }), void 0) }, icon('x'))
+          )
+        ),
+        readOnly
+          ? null
+          : h('input', {
+              key: 'guest',
+              keep: true,
+              class: 'guest-input',
+              type: 'email',
+              list: 'known-people',
+              placeholder: d.guests.length ? 'Add another' : 'Invite people by email',
+              'aria-label': 'Invite by email',
+              value: d.guestInput,
+              oninput: (e) => {
+                d.guestInput = e.target.value
+                // Picking from the list fills the whole address at once.
+                if ((e.inputType === undefined || e.inputType === 'insertReplacementText') && isEmail(d.guestInput) && addGuest(d)) {
+                  e.target.value = d.guestInput
+                  render()
+                }
+              },
+              onkeydown: (e) => {
+                if ((e.key === 'Enter' || e.key === ',' || e.key === ' ') && d.guestInput.trim()) {
+                  e.preventDefault()
+                  // The field has focus, so render() leaves its text: clear it here.
+                  if (addGuest(d)) (e.target.value = d.guestInput), render()
+                } else if (e.key === 'Backspace' && !d.guestInput && d.guests.length) {
+                  set({ guests: d.guests.slice(0, -1) })
+                }
+              },
+              // A redraw now would replace the button being clicked (a free slot, Create): wait for the click.
+              onblur: (e) => {
+                if (!addGuest(d)) return
+                e.target.value = d.guestInput
+                setTimeout(render, 250)
+              }
+            }),
+        knownPeople()
+      ),
+      ev?.moreEmails?.length ? h('div', { class: 'muted small' }, `and ${ev.moreEmails.length} more people (not shown, kept as they are)`) : null,
+      ev?.participants.some((p) => p.organizer && !p.self) ? h('div', { class: 'muted small' }, 'Organizer: ' + ev.participants.find((p) => p.organizer && !p.self).email) : null,
+      d.allDay ? null : availability(d, ev),
+      h(
+        'div',
+        { class: 'line' },
+        icon('pin', 'lead'),
+        h('input', { key: 'ev-loc', keep: true, class: 'field', placeholder: 'Location', 'aria-label': 'Location', value: d.location, disabled: readOnly, oninput: (e) => set({ location: e.target.value }, false) })
+      ),
+      ev?.meet
+        ? h('div', { class: 'line' }, icon('video', 'lead'), h('button', { class: 'linkish', onclick: () => openLink(ev.meet) }, ev.meet.replace(/^https?:\/\//, '').slice(0, 48)))
+        : h(
+            'label',
+            { class: 'line check' },
+            icon('video', 'lead'),
+            h('input', { type: 'checkbox', checked: d.videoCall, disabled: readOnly, onchange: (e) => set({ videoCall: e.target.checked }) }),
+            cal?.provider === 'o365' ? 'Add a Teams meeting' : 'Add a Google Meet'
+          ),
+      h('textarea', {
+        key: 'ev-desc',
+        keep: true,
+        class: 'field notes',
+        placeholder: 'Description',
+        'aria-label': 'Description',
+        rows: '4',
+        maxlength: '20000',
+        value: d.description,
+        disabled: readOnly || !!ev?.descriptionLocked,
+        oninput: (e) => {
+          set({ description: e.target.value }, false)
+          autoGrow(e.target)
+        }
+      }),
+      ev?.descriptionLocked ? lockedNote() : null
+    ),
+    readOnly
+      ? null
+      : h(
+          'div',
+          { class: 'foot' },
+          h('button', { class: 'btn', onclick: closePage }, 'Cancel'),
+          h('button', { class: 'btn primary', disabled: busyNow(), onclick: save }, ev ? 'Save' : d.guests.length ? 'Create and invite' : 'Create')
+        )
+  )
+}
+
+/** Saving would lose part of a long or formatted description, so it is changed in Morgen only. */
+function lockedNote() {
+  return h('div', { class: 'muted small' }, 'This description is long or formatted: change it in Morgen, so nothing of it is lost.')
+}
+
+/** A new start keeps the event's length. */
+function keepLength(d, startTime) {
+  const span = draftSpan(d)
+  const length = span.endMs - span.startMs
+  d.startTime = startTime
+  d.endTime = hhmm(atLocal(d.date, minutesOf(startTime)) + length)
+  render()
+}
+
+/** Moves what is typed in the guest field into the guest list. True when it changed. */
+function addGuest(d) {
+  const parts = (d.guestInput || '').split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean)
+  if (!parts.length) return false
+  const good = parts.filter(isEmail)
+  const bad = parts.filter((p) => !isEmail(p))
+  d.guests = [...d.guests, ...good.filter((g) => !d.guests.includes(g))]
+  d.guestInput = bad.join(' ')
+  if (good.length) void loadBusy(false, good, [weekOf(d.date)])
+  return good.length > 0
+}
+
+/** The event page needs its day's own events and its guests' busy time. */
+function loadForDraft() {
+  const d = S.page?.draft
+  if (!d) return
+  const week = weekOf(d.date)
+  if (!S.weeks[week]) void loadWeeks(false, [week])
+  void loadBusy(false, d.guests, [week])
+}
+
+/** You and each guest on the event's day, with the free slots everyone shares. A click picks a time. */
+function availability(d, ev) {
+  const day = d.date
+  const span = draftSpan(d)
+  const length = span.endMs - span.startMs
+  const lineFrom = atLocal(day, LINE_FROM * 60)
+  const lineLen = atLocal(day, LINE_TO * 60) - lineFrom
+  const pct = (ms) => `${Math.max(0, Math.min(100, ((ms - lineFrom) / lineLen) * 100))}%`
+  const rows = [{ label: 'You', email: null, color: 'var(--orca-primary)', blocks: myBusy([day], ev?.id), error: null, loaded: !!S.weeks[weekOf(day)] }]
+  d.guests.forEach((email) => {
+    const i = S.people.indexOf(email)
+    rows.push({ label: nameOf(email), email, color: i >= 0 ? personColor(i) : '#8e4ec6', ...busyOf(email, [day]) })
+  })
+  const all = rows.flatMap((r) => r.blocks.map((b) => [b.startMs, b.endMs]))
+  const slots = freeSlots(all, day, length, { now: Date.now() })
+  const pick = (startMs) => {
+    d.date = dayKey(startMs)
+    d.startTime = hhmm(startMs)
+    d.endTime = hhmm(startMs + length)
+    render()
+  }
+  const onLine = (e) => {
+    const r = e.currentTarget.getBoundingClientRect()
+    const at = lineFrom + ((e.clientX - r.left) / r.width) * lineLen
+    pick(Math.round(at / (SNAP * MIN)) * SNAP * MIN)
+  }
+  const ticks = []
+  for (let hr = LINE_FROM; hr <= LINE_TO; hr += 2) ticks.push(h('span', { class: 'tick-label', style: { left: pct(atLocal(day, hr * 60)) } }, String(hr)))
+  return h(
+    'div',
+    { class: 'avail' },
+    h('div', { class: 'label' }, icon('calendar', 'lead'), `Find a time · ${dayLabel(day)}`),
+    h('div', { class: 'avail-ticks' }, ticks),
+    rows.map((r) =>
+      h(
+        'div',
+        { class: 'avail-row' },
+        h('div', { class: 'avail-name', title: r.email || 'You' }, r.label),
+        h(
+          'div',
+          { class: 'avail-line', title: 'Click to pick this time', onclick: onLine },
+          r.blocks
+            .filter((b) => b.endMs > lineFrom && b.startMs < lineFrom + lineLen)
+            .map((b) => h('div', { class: 'avail-busy', style: { left: pct(b.startMs), width: `calc(${pct(b.endMs)} - ${pct(b.startMs)})`, background: r.color }, title: `${hhmm(b.startMs)}–${hhmm(b.endMs)}${b.title ? ' ' + b.title : ''}` })),
+          h('div', { class: 'avail-pick', style: { left: pct(span.startMs), width: `calc(${pct(span.endMs)} - ${pct(span.startMs)})` } })
+        ),
+        r.error ? h('span', { class: 'avail-err', title: r.error }, icon('alert')) : !r.loaded ? h('span', { class: 'avail-err muted' }, '…') : null
+      )
+    ),
+    h(
+      'div',
+      { class: 'slots' },
+      h('span', { class: 'muted small' }, d.guests.length ? 'Free for everyone:' : 'You are free:'),
+      slots.length ? slots.map((s) => h('button', { class: 'pill' + (s === span.startMs ? ' on' : ''), onclick: () => pick(s) }, hhmm(s))) : h('span', { class: 'muted small' }, 'no free slot of this length, 8–19')
+    ),
+    hasClash(rows, span) ? h('div', { class: 'clash' }, icon('alert'), 'Someone is busy at this time.') : null
+  )
+}
+
+function hasClash(rows, span) {
+  return rows.some((r) => merge(r.blocks.map((b) => [b.startMs, b.endMs])).some(([s, e]) => s < span.endMs && e > span.startMs))
+}
+
+// ---------- the task page ----------
+
+function taskPage() {
+  const { task, draft: d } = S.page
+  const set = (change, again = true) => {
+    Object.assign(d, change)
+    if (again) render()
+  }
+  const done = task ? isDone(findTask(task.id) ?? task) : false
+  const save = async () => {
+    if (!d.title.trim()) {
+      S.error = 'Give the task a title.'
+      return render()
+    }
+    const due = dueOf(d.day, d.time, ZONE)
+    if (!task) {
+      const answer = await run(() =>
+        request('task.create', { title: d.title, ...due, priority: Number(d.priority) || 0, estimatedDuration: d.estimate || null, description: d.description })
+      )
+      if (!answer) return
+      keepTask(answer.task)
+      return closePage()
+    }
+    const patch = {}
+    if (d.title.trim() !== task.title) patch.title = d.title
+    if ((due.due || null) !== (task.due || null)) Object.assign(patch, due)
+    if ((Number(d.priority) || 0) !== (task.priority || 0)) patch.priority = Number(d.priority) || 0
+    if ((d.estimate || null) !== (task.estimatedDuration || null)) patch.estimatedDuration = d.estimate || null
+    if (d.description !== (task.description || '')) patch.description = d.description
+    if (!Object.keys(patch).length) return closePage()
+    const answer = await run(() => request('task.update', { id: task.id, patch }))
+    if (!answer) return
+    keepTask(answer.task)
+    closePage()
+  }
+  const remove = async () => {
+    if (!S.deleteArmed) {
+      S.deleteArmed = true
+      return render()
+    }
+    const answer = await run(() => request('task.delete', { id: task.id }))
+    if (!answer) return
+    edits += 1
+    S.tasks = (S.tasks ?? []).filter((t) => t.id !== task.id)
+    S.done = S.done.filter((t) => t.id !== task.id)
+    closePage()
+  }
+  const estimates = ['', 'PT15M', 'PT30M', 'PT45M', 'PT1H', 'PT1H30M', 'PT2H', 'PT3H', 'PT4H']
+  if (d.estimate && !estimates.includes(d.estimate)) estimates.push(d.estimate)
+  const priorities = [...PRIORITIES]
+  if (d.priority && !priorities.some((p) => p.value === Number(d.priority))) priorities.push({ value: Number(d.priority), label: `Priority ${d.priority}` })
+  return h(
+    'div',
+    { class: 'page sheet' },
+    h(
+      'div',
+      { class: 'head' },
+      h(
+        'div',
+        { class: 'row' },
+        h('button', { class: 'icon-btn', 'aria-label': 'Back', onclick: closePage }, icon('back')),
+        h('div', { class: 'range' }, task ? 'Task' : 'New task'),
+        h('div', { class: 'grow' }),
+        task
+          ? h('button', { class: 'icon-btn' + (S.deleteArmed ? ' danger-on' : ''), 'aria-label': 'Delete task', title: S.deleteArmed ? 'Press again to delete' : 'Delete', onclick: remove }, icon('trash'), S.deleteArmed ? h('span', { class: 'small' }, 'Delete?') : null)
+          : null
+      )
+    ),
+    errorBar(),
+    h(
+      'div',
+      { class: 'body form', key: 'body' },
+      h(
+        'div',
+        { class: 'line' },
+        task ? h('button', { class: 'tick big' + (done ? ' on' : '') + priorityClass(Number(d.priority)), 'aria-label': done ? 'Mark as not done' : 'Mark as done', onclick: () => toggleTask(task.id) }, done ? icon('check') : null) : null,
+        h('input', {
+          key: 'task-title',
+          keep: true,
+          class: 'title-field',
+          placeholder: 'Task',
+          'aria-label': 'Title',
+          value: d.title,
+          oninput: (e) => set({ title: e.target.value }, false),
+          onkeydown: (e) => e.key === 'Enter' && !e.isComposing && save()
+        })
+      ),
+      h(
+        'div',
+        { class: 'line' },
+        icon('calendar', 'lead'),
+        // A date only: Morgen keeps a task's due as a day (a time sent is dropped, verified live).
+        h('input', { class: 'field date', type: 'date', 'aria-label': 'Due date', value: d.day, onchange: (e) => set({ day: e.target.value }) }),
+        d.day ? h('button', { class: 'icon-btn', 'aria-label': 'No date', title: 'No date', onclick: () => set({ day: '' }) }, icon('x')) : null
+      ),
+      h(
+        'div',
+        { class: 'line wrap' },
+        [
+          ['Today', today()],
+          ['Tomorrow', addDays(today(), 1)],
+          ['Next week', addDays(weekOf(today()), 7)]
+        ].map(([label, day]) => h('button', { class: 'pill' + (d.day === day ? ' on' : ''), onclick: () => set({ day }) }, label))
+      ),
+      h(
+        'label',
+        { class: 'line' },
+        icon('flag', 'lead'),
+        h('select', { class: 'field', 'aria-label': 'Priority', onchange: (e) => set({ priority: Number(e.target.value) }) }, priorities.map((p) => h('option', { value: String(p.value), selected: Number(d.priority) === p.value }, p.label)))
+      ),
+      h(
+        'label',
+        { class: 'line' },
+        icon('clock', 'lead'),
+        h('select', { class: 'field', 'aria-label': 'Estimate', onchange: (e) => set({ estimate: e.target.value }) }, estimates.map((x) => h('option', { value: x, selected: d.estimate === x }, x ? shortDuration(x) : 'No estimate')))
+      ),
+      h('textarea', {
+        key: 'task-desc',
+        keep: true,
+        class: 'field notes',
+        placeholder: 'Notes',
+        'aria-label': 'Notes',
+        rows: '4',
+        maxlength: '20000',
+        value: d.description,
+        disabled: !!task?.descriptionLocked,
+        oninput: (e) => {
+          set({ description: e.target.value }, false)
+          autoGrow(e.target)
+        }
+      }),
+      task?.descriptionLocked ? lockedNote() : null,
+      task?.scheduled ? h('p', { class: 'muted small' }, 'Morgen has planned this task in your calendar.') : null
+    ),
+    h(
+      'div',
+      { class: 'foot' },
+      h('button', { class: 'btn', onclick: closePage }, 'Cancel'),
+      h('button', { class: 'btn primary', disabled: busyNow(), onclick: save }, task ? 'Save' : 'Create')
+    )
+  )
+}
+
+// ---------- the question box ----------
+
+function askBox() {
+  if (!S.ask) return null
+  return h(
+    'div',
+    { class: 'overlay', onclick: () => S.ask.resolve(null) },
+    h(
+      'div',
+      { class: 'dialog', onclick: (e) => e.stopPropagation() },
+      h('div', { class: 'dialog-title' }, S.ask.text),
+      S.ask.choices.map((c) => h('button', { class: 'btn block', onclick: () => S.ask.resolve(c.value) }, c.label)),
+      h('button', { class: 'btn block quiet', onclick: () => S.ask.resolve(null) }, 'Cancel')
+    )
+  )
+}
+
+// ---------- render ----------
+
+function autoGrow(el) {
+  el.style.height = 'auto'
+  el.style.height = Math.min(el.scrollHeight + 2, 360) + 'px'
+}
+
+function mainScreen() {
+  return h(
+    'div',
+    { class: 'page' },
+    header(),
+    menuPanel(),
+    errorBar(),
+    S.view.tab === 'cal' ? (S.cals ? calendarView() : h('div', { class: 'body' }, h('p', { class: 'muted center' }, 'Loading calendars…'))) : tasksView()
+  )
+}
+
+function screen() {
+  if (!S.auth) return h('div', { class: 'page' }, h('div', { class: 'body' }, h('p', { class: 'muted center' }, 'Loading…')))
+  if (!S.auth.connected) return connectScreen()
+  if (S.page?.kind === 'event') return eventPage()
+  if (S.page?.kind === 'task') return taskPage()
+  return mainScreen()
+}
+
+const root = document.getElementById('root')
+let lastScreen = null
+
+function render() {
+  // A drag moves its element by hand: a redraw would drop it. Draw when it ends.
+  if (drag) {
+    renderWanted = true
+    return
+  }
+  renderWanted = false
+  const active = document.activeElement
+  const key = active && active.dataset ? active.dataset.k : undefined
+  const sel = key && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null
+  const bodyScroll = root.querySelector('[data-k="body"]')?.scrollTop ?? 0
+  const where = S.page ? S.page.kind + (S.page.ev?.id ?? S.page.task?.id ?? 'new') : S.auth?.connected ? 'main-' + S.view.tab : 'connect'
+  const same = where === lastScreen
+  const kept = new Map()
+  if (same) for (const el of root.querySelectorAll('[data-keep]')) kept.set(el.dataset.k, el)
+  const next = h('div', { class: 'frame' }, screen(), askBox())
+  for (const fresh of next.querySelectorAll('[data-keep]')) {
+    const old = kept.get(fresh.dataset.k)
+    if (!old || old.tagName !== fresh.tagName) continue
+    if (old !== active && old.value !== fresh.value) old.value = fresh.value
+    old.disabled = fresh.disabled
+    fresh.replaceWith(old)
+  }
+  root.replaceChildren(next)
+  for (const el of root.querySelectorAll('textarea')) autoGrow(el)
+  const body = root.querySelector('[data-k="body"]')
+  if (body && same) body.scrollTop = bodyScroll
+  const grid = root.querySelector('[data-k="grid"]')
+  if (grid) {
+    if (S.gridTop === null) {
+      // First look: an hour before now on today, else 7:30.
+      const days = shownDays()
+      const hour = days.includes(today()) ? Math.max(0, new Date().getHours() + new Date().getMinutes() / 60 - 1.5) : 7.5
+      S.gridTop = hour * HOUR_PX
+    }
+    grid.scrollTop = S.gridTop
+  }
+  lastScreen = where
+  if (key && document.activeElement !== active) {
+    const again = root.querySelector(`[data-k="${CSS.escape(key)}"]`)
+    if (again && !again.disabled) {
+      again.focus()
+      if (sel && 'setSelectionRange' in again) {
+        try {
+          again.setSelectionRange(sel[0], sel[1])
+        } catch {}
+      }
+    }
+  }
+}
+
+// A click anywhere else closes a drop-down.
+document.addEventListener('click', () => {
+  if (S.menu) {
+    S.menu = null
+    render()
+  }
+})
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return
+  if (S.ask) return S.ask.resolve(null)
+  if (S.menu) {
+    S.menu = null
+    return render()
+  }
+  if (S.page) closePage()
+})
+
+// ---------- start ----------
+
+orca.plugin.on('auth.changed', (payload) => {
+  S.auth = payload
+  if (!payload.connected) {
+    S.cals = null
+    S.weeks = {}
+    S.tasks = null
+    S.page = null
+    S.people = []
+    S.busy = {}
+    S.done = []
+  }
+  render()
+})
+
+/**
+ * While the panel is shown, ask every minute: the worker answers from its copy while it is
+ * younger than 5 min (events) or 1 min (tasks), so Morgen is read at most that often.
+ */
+function poll() {
+  if (document.visibilityState !== 'visible' || !S.auth?.connected || busyNow() || drag) return
+  if (S.page) return render()
+  void loadWeeks()
+  // Tasks cost 10 points a read: every minute on the Tasks tab, every 5 elsewhere.
+  if (S.view.tab === 'tasks' || Date.now() - (S.tasksAt ?? 0) > 5 * 60_000) void loadTasks()
+}
+setInterval(poll, 60_000)
+document.addEventListener('visibilitychange', poll)
+
+render()
+void run(() => request('auth.status')).then(async (answer) => {
+  if (!answer) return
+  S.auth = answer
+  render()
+  if (!answer.connected) return
+  const people = await request('people.load').catch(() => null)
+  if (people) S.people = people.people
+  await loadCals()
+  void loadWeeks()
+  void loadTasks()
+})

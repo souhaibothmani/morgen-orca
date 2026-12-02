@@ -1,0 +1,93 @@
+# Morgen for Orca
+
+Morgen in Orca's right sidebar: all the calendars you connected to Morgen, in a **1-day or 3-day**
+view, with your Morgen tasks.
+
+- **Calendar**: `1D` / `3D` at the top right (kept between starts), `‹ ›` and **Today**. Events
+  take their calendar's colour; overlapping ones sit side by side; a red line shows now.
+  - **Create**: click an empty time (30 min), or press and drag over the time you want.
+    Double-click the all-day row for an all-day event. Or **+ → New event**.
+  - **Move**: drag an event up or down (15-min steps), or sideways to another day in 3D. Drag its
+    bottom edge to change its length. All-day events and tasks move by dragging them to another
+    day in the all-day row. A repeating event asks: only this one, this and following, or all.
+  - **Open**: click an event. Change title, time, calendar (new events), guests, location, video
+    call and description. Delete asks twice.
+  - **Calendars** (the layers button): tick which calendars show. Kept in the plugin (Morgen's
+    API cannot change the "visible" switch of its own app), so hiding one here does not hide it
+    in Morgen. Holidays and birthdays calendars are read-only.
+- **Invite people**: type addresses in **Guests** (Enter, comma or space adds one; known
+  colleagues autocomplete). Morgen sends the invites from your calendar account. Each guest shows
+  their answer: ✓ accepted, ✕ declined, ? maybe, … no answer yet.
+- **Decide a time / check availability**:
+  - In the event page, **Find a time** draws you and every guest on that day (7–21). Click a line
+    to put the event there, or press one of the times under **Free for everyone**. It warns when
+    someone is busy at the chosen time.
+  - The people button at the top keeps up to 8 people: their busy time shows as a thin bar in
+    their colour at the right of each day column (hover for the time).
+  - This reads the person's calendar through one of your Google accounts (the one with the same
+    domain, else the first). It works for people whose calendar that account can see, which is
+    usually everyone in the same Google Workspace. Morgen does not document this way of reading a
+    calendar; if it stops working, the panel says so per person.
+- **Tasks**: the Tasks tab lists open Morgen tasks by **Overdue / Today / Upcoming / No date**.
+  The circle marks one done; **Done here** keeps the ones you ticked so you can untick them
+  (Morgen's API lists open tasks only). Tasks with a due day also show in the calendar's all-day
+  row; a task Morgen planned in your calendar shows as an event with a circle. Add a task at the
+  top (optionally for today or tomorrow); click one to change its title, day, priority, estimate
+  or notes. Morgen keeps a task's due as a day: it drops a time of day.
+
+## Connect (the API key)
+
+1. In the panel, press **Open platform.morgen.so** and sign in with your Morgen account.
+2. Copy your API key on that page (create one if there is none).
+3. Paste it in the panel and press **Connect**.
+
+The key is checked with Morgen, then kept in the OS keychain (plugin storage when the machine has
+no keychain). If you use the Morgen MCP in Claude, it is the same key as `MORGEN_API_KEY` in its
+config. Morgen's API needs a plan that includes API access; otherwise Connect says so.
+
+## Morgen's limits, and how the panel stays inside them
+
+Morgen allows **300 points every 15 minutes**: a list costs 10, anything else 1.
+
+- One week of events costs 10 points **per account** (all calendars of an account in one call).
+  A 3-day view across two weeks reads both. A week is kept for 5 minutes, and the last 12 weeks
+  are kept in the plugin's storage, so the panel shows them at once after a start.
+- While the panel is shown it asks every minute; the worker answers from its copy until the copy
+  is 5 minutes old (tasks: 1 minute). With fewer than 60 points left, an old copy stays until
+  the window resets. The refresh button always reads Morgen again.
+- Edits cost 1–2 points and change the kept copy in place, so nothing is read again after them.
+- Each person in the availability list costs 10 points per week shown, kept for 30 minutes (a
+  calendar you may not see too). Under 150 points left, availability pauses and says so.
+
+## How it works
+
+- `panel/index.html`, `panel/app.js`, `panel/style.css`: the screens, plain DOM in Orca's sandboxed
+  frame, coloured from the `--orca-*` theme variables. The frame has no network; it asks the worker.
+- `panel/logic.js`: time zones, days, the event layout, free slots and what an edit sends.
+- `src/worker.ts`: the only part that calls `https://api.morgen.so/v3`. It runs on the machine
+  where the Orca app runs.
+- `src/protocol.ts`: the request types both sides share.
+
+Times show in your computer's time zone. A moved event keeps its own time zone.
+
+## Update (keeps your key)
+
+Orca has no Update button for a plugin installed from a Git URL. Do **not** use Remove: it deletes
+the plugin's data folder (key and kept data). In a terminal on the machine that runs Orca:
+
+```sh
+orca plugin update souhaibothmani.morgen-orca
+```
+
+If it asks for approval, run it again with `--approve ap1-…` and the code it prints.
+
+## Develop
+
+```sh
+TZ=Europe/Brussels node --experimental-strip-types --test test/*.test.mjs   # worker + logic
+python3 -m http.server 8781 --bind 127.0.0.1 --directory .                   # then:
+CHROME=/path/to/chrome-headless-shell node dev/check.mjs out/                # panel in Chromium
+```
+
+`dev/check.mjs` drives the real panel against `dev/mock.js` (invented data) and needs
+`playwright-core` next to it (`npm i --no-save playwright-core`).

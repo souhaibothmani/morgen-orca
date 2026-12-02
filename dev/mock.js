@@ -1,0 +1,149 @@
+// Stand-in for Orca's frame shell and the plugin worker, for dev/check.mjs only (never shipped:
+// the manifest's panel entry is panel/index.html). `#connect` starts with no key.
+// The data is invented (the repo is public): Acme, Robin Vale, Pat Smith.
+const root = document.documentElement
+const dark = !location.hash.includes('light')
+root.classList.add(dark ? 'dark' : 'light')
+const theme = dark
+  ? { '--orca-background': '#1a1d21', '--orca-foreground': '#e8e8e8', '--orca-muted': '#222529', '--orca-muted-foreground': '#9a9b9d', '--orca-border': '#35373b', '--orca-accent': '#27292d', '--orca-primary': '#4772fa', '--orca-primary-foreground': '#ffffff', '--orca-popover': '#222529', '--orca-destructive': '#e5484d' }
+  : { '--orca-background': '#ffffff', '--orca-foreground': '#1d1d1f', '--orca-muted': '#f4f4f5', '--orca-muted-foreground': '#71717a', '--orca-border': '#e4e4e7', '--orca-accent': '#f4f4f5', '--orca-primary': '#4772fa', '--orca-primary-foreground': '#ffffff', '--orca-popover': '#ffffff', '--orca-destructive': '#e5484d' }
+for (const [k, v] of Object.entries({ ...theme, '--orca-radius': '8px', '--orca-font-sans': 'Inter, -apple-system, system-ui, sans-serif' })) root.style.setProperty(k, v)
+
+const pad = (n) => String(n).padStart(2, '0')
+const key = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+const day = (n) => {
+  const d = new Date()
+  d.setDate(d.getDate() + n)
+  return key(d)
+}
+const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone
+const cals = [
+  { id: 'c-work', accountId: 'a1', provider: 'google', name: 'sam@acme.com', color: '#3d5af5', accountEmail: 'sam@acme.com', writable: true, isDefault: true, visibleInMorgen: true, sortOrder: 0 },
+  { id: 'c-hol', accountId: 'a1', provider: 'google', name: 'Holidays', color: '#16a765', accountEmail: 'sam@acme.com', writable: false, isDefault: false, visibleInMorgen: true, sortOrder: 1 },
+  { id: 'c-home', accountId: 'a2', provider: 'icloud', name: 'Home', color: '#f5833d', accountEmail: null, writable: true, isDefault: true, visibleInMorgen: true, sortOrder: 0 },
+  { id: 'c-side', accountId: 'a3', provider: 'google', name: 'side@gmail.com', color: '#d6409f', accountEmail: 'side@gmail.com', writable: true, isDefault: true, visibleInMorgen: true, sortOrder: 0 }
+]
+let hidden = []
+let people = location.hash.includes('people') ? ['robin.vale@acme.com'] : []
+let n = 0
+const me = { key: 'me', email: 'sam@acme.com', name: 'Sam', status: 'accepted', organizer: true, self: true }
+const p = (email, status = 'accepted') => ({ key: btoa(email), email, name: '', status, organizer: false, self: false })
+const ev = (cal, title, d, start, duration, x = {}) => ({
+  id: 'e' + ++n,
+  accountId: cals.find((c) => c.id === cal).accountId,
+  calendarId: cal,
+  title,
+  start: `${day(d)}T${start}:00`,
+  timeZone: ZONE,
+  duration,
+  allDay: false,
+  description: '',
+  location: '',
+  locationKey: null,
+  descriptionLocked: false,
+  moreEmails: [],
+  participants: [],
+  meet: null,
+  free: false,
+  masterEventId: null,
+  recurrenceId: null,
+  recurrenceIdTimeZone: null,
+  taskId: null,
+  progress: null,
+  ...x
+})
+let events = [
+  ev('c-work', 'Winter office week', -1, '00', 'P5D', { start: `${day(-1)}T00:00:00`, timeZone: null, allDay: true, free: true }),
+  ev('c-hol', 'Saint Nicholas', 4, '00', 'P1D', { start: `${day(4)}T00:00:00`, timeZone: null, allDay: true }),
+  ev('c-work', 'Breakfast', 0, '08:00', 'PT1H30M'),
+  ev('c-work', 'Weekly engineering sync', 0, '11:00', 'PT1H30M', { participants: [me, p('robin.vale@acme.com'), p('pat.smith@acme.com', 'needs-action')], meet: 'https://meet.google.com/abc-defg-hij', masterEventId: 'm1', recurrenceId: `${day(0)}T11:00:00` }),
+  ev('c-work', 'Design review', 0, '10:30', 'PT30M', { participants: [me, p('robin.vale@acme.com')] }),
+  ev('c-home', 'Headshot', 0, '10:30', 'PT1H'),
+  ev('c-side', 'Call with the accountant', 0, '16:30', 'PT45M'),
+  ev('c-work', 'Write the plan', 0, '14:00', 'PT1H', { taskId: 'k3', progress: 'needs-action' }),
+  ev('c-work', 'Coffee walk', 1, '08:00', 'PT1H', { participants: [me, p('robin.vale@acme.com', 'declined')] }),
+  ev('c-work', '2027 strategy', 1, '09:15', 'PT1H45M'),
+  ev('c-work', 'Lunch', 1, '12:30', 'PT30M', { free: true }),
+  ev('c-side', 'Dentist', 2, '15:30', 'PT1H', { participants: [{ ...me, status: 'declined' }] }),
+  ev('c-work', 'Content review', 2, '13:00', 'PT1H')
+]
+let tasks = [
+  { id: 'k1', title: 'Send the invoice to Acme', description: '', due: `${day(-2)}T23:59:59`, timeZone: null, priority: 1, progress: 'needs-action', estimatedDuration: 'PT30M', scheduled: false, updated: null, descriptionLocked: false },
+  { id: 'k2', title: 'Book flights', description: '', due: `${day(0)}T23:59:59`, timeZone: null, priority: 0, progress: 'needs-action', estimatedDuration: null, scheduled: false, updated: null },
+  { id: 'k3', title: 'Write the plan', description: 'For Robin', due: `${day(0)}T23:59:59`, timeZone: null, priority: 5, progress: 'needs-action', estimatedDuration: 'PT1H', scheduled: true, updated: null },
+  { id: 'k4', title: 'Renew passport', description: '', due: `${day(1)}T23:59:59`, timeZone: null, priority: 9, progress: 'needs-action', estimatedDuration: null, scheduled: false, updated: null },
+  { id: 'k5', title: 'Read the onboarding doc', description: '', due: null, timeZone: null, priority: 0, progress: 'needs-action', estimatedDuration: null, scheduled: false, updated: null }
+]
+let connected = !location.hash.includes('connect')
+const robinBusy = [
+  { start: `${day(0)}T09:00:00`, timeZone: ZONE, duration: 'PT1H', allDay: false, free: false, title: 'Client call' },
+  { start: `${day(0)}T13:00:00`, timeZone: ZONE, duration: 'PT2H', allDay: false, free: false, title: '' },
+  { start: `${day(1)}T10:00:00`, timeZone: ZONE, duration: 'PT1H30M', allDay: false, free: false, title: 'Workshop' }
+]
+window.__calls = []
+const answers = {
+  'auth.status': () => ({ connected, storedIn: connected ? 'keychain' : null }),
+  'auth.connect': ({ key }) => {
+    if (key !== 'good-key') throw Object.assign(new Error('Morgen refused the API key (401). Connect again.'), { code: 'not_permitted' })
+    connected = true
+    return { connected, storedIn: 'keychain' }
+  },
+  'auth.disconnect': () => ((connected = false), { connected, storedIn: null }),
+  'cals.load': () => ({ calendars: cals, hidden, loadedAt: Date.now() }),
+  'cals.hide': (x) => ((hidden = x.hidden), { hidden }),
+  'events.week': ({ week, accounts }) => ({ week, events: events.filter((e) => accounts.includes(e.accountId)), loadedAt: Date.now(), errors: {}, remaining: 250 }),
+  'event.create': (d) => {
+    const e = ev(d.calendarId, d.title, 0, '00:00', d.duration, { start: d.start, timeZone: d.timeZone, allDay: d.allDay, location: d.location || '', description: d.description || '', participants: d.invite?.length ? [me, ...d.invite.map((x) => p(x, 'needs-action'))] : [] })
+    events.push(e)
+    return { event: e }
+  },
+  'event.update': ({ ref, patch, mode }) => {
+    const e = events.find((x) => x.id === ref.id)
+    if (patch.start) Object.assign(e, { start: patch.start, duration: patch.duration, timeZone: patch.timeZone, allDay: patch.allDay })
+    if (patch.title !== undefined) e.title = patch.title
+    if (patch.location !== undefined) e.location = patch.location
+    if (patch.description !== undefined) e.description = patch.description
+    if (patch.invite) e.participants = [...e.participants, ...patch.invite.map((x) => p(x, 'needs-action'))]
+    if (patch.uninvite) e.participants = e.participants.filter((x) => !patch.uninvite.includes(x.key))
+    return { event: { ...e }, reload: !!(ref.masterEventId && mode && mode !== 'single') }
+  },
+  'event.delete': ({ ref }) => ((events = events.filter((x) => x.id !== ref.id)), { ok: true }),
+  'tasks.load': () => ({ tasks: tasks.filter((t) => t.progress !== 'completed'), loadedAt: Date.now() }),
+  'task.create': (d) => {
+    const t = { id: 'k' + ++n, description: '', timeZone: null, priority: 0, progress: 'needs-action', estimatedDuration: null, scheduled: false, updated: null, due: null, ...d }
+    tasks.push(t)
+    return { task: t }
+  },
+  'task.update': ({ id, patch }) => ({ task: Object.assign(tasks.find((t) => t.id === id), patch) }),
+  'task.close': ({ id }) => ({ task: Object.assign(tasks.find((t) => t.id === id), { progress: 'completed' }) }),
+  'task.reopen': ({ id }) => ({ task: Object.assign(tasks.find((t) => t.id === id), { progress: 'needs-action' }) }),
+  'task.delete': ({ id }) => ((tasks = tasks.filter((t) => t.id !== id)), { ok: true }),
+  'busy.get': ({ email }) => {
+    if (email.startsWith('robin')) return { email, blocks: robinBusy, loadedAt: Date.now() }
+    if (email.startsWith('pat')) return { email, blocks: [{ start: `${day(0)}T15:00:00`, timeZone: ZONE, duration: 'PT1H', allDay: false, free: false, title: '' }], loadedAt: Date.now() }
+    throw Object.assign(new Error(`Cannot see ${email}'s calendar from sam@acme.com. They must share it (at least free/busy) with that account.`), { code: 'action_failed' })
+  },
+  'people.load': () => ({ people }),
+  'people.save': (x) => ((people = x.people), { people })
+}
+const handlers = {}
+window.orca = {
+  plugin: {
+    // Orca's real caps (read from its bundle): 66,560 bytes per panel request, 1 MiB per answer.
+    request: async (name, input) => {
+      window.__calls.push({ name, input: structuredClone(input ?? null) })
+      const asked = new TextEncoder().encode(JSON.stringify({ name, input })).length
+      if (asked > 66_560) throw Object.assign(new Error('message too large'), { code: 'too_large' })
+      await new Promise((r) => setTimeout(r, 20))
+      const answer = structuredClone(await answers[name](input ?? {}))
+      if (new TextEncoder().encode(JSON.stringify(answer ?? null)).length > 1_048_576) throw Object.assign(new Error('answer too large'), { code: 'too_large' })
+      return answer
+    },
+    on: (e, fn) => ((handlers[e] ||= []).push(fn), { dispose() {} })
+  },
+  storage: {
+    get: async (k) => JSON.parse(sessionStorage.getItem('orca.' + k) ?? 'null'),
+    set: async (k, v) => sessionStorage.setItem('orca.' + k, JSON.stringify(v))
+  },
+  shell: { openExternal: async (url) => ((window.__opened = (window.__opened || []).concat([url])), { opened: true }) }
+}

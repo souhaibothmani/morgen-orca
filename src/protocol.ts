@@ -1,0 +1,203 @@
+// The panel <-> worker contract, declared once: panel/app.js and src/worker.ts both follow it.
+export {}
+
+declare module 'orca' {
+  interface PluginRequests {
+    /** Whether a Morgen API key is stored. */
+    'auth.status': { output: AuthStatus }
+    /** Checks the key against Morgen (it reads the calendars), then stores it. */
+    'auth.connect': { input: { key: string }; output: AuthStatus }
+    /** Forgets the stored key and everything kept. */
+    'auth.disconnect': { output: AuthStatus }
+    /** Every calendar, and the ones hidden in this panel. The kept copy answers; `fresh` reads Morgen. */
+    'cals.load': { input: { fresh?: boolean }; output: CalData }
+    /** Which calendars the view hides. Kept in the plugin, not in Morgen (its API cannot set that). */
+    'cals.hide': { input: { hidden: string[] }; output: { hidden: string[] } }
+    /**
+     * The events of one week (Monday `week`, from `from` to `to`, UTC ISO) for the given accounts.
+     * One Morgen call per account; a copy younger than 5 min answers alone, unless `fresh`.
+     */
+    'events.week': { input: WeekAsk; output: WeekData }
+    'event.create': { input: EventDraft; output: { event: MEvent } }
+    /** `mode` only for an occurrence of a recurring event. `reload`: the series changed, read the weeks again. */
+    'event.update': { input: { ref: EventRef; patch: EventPatch; mode?: SeriesMode }; output: { event: MEvent; reload: boolean } }
+    'event.delete': { input: { ref: EventRef; mode?: SeriesMode }; output: { ok: true } }
+    /** Open Morgen tasks (Morgen's API lists open tasks only). Kept copy younger than 60 s answers alone. */
+    'tasks.load': { input: { fresh?: boolean }; output: TaskData }
+    'task.create': { input: TaskDraft; output: { task: MTask } }
+    'task.update': { input: { id: string; patch: TaskPatch }; output: { task: MTask } }
+    'task.close': { input: { id: string }; output: { task: MTask } }
+    'task.reopen': { input: { id: string }; output: { task: MTask } }
+    'task.delete': { input: { id: string }; output: { ok: true } }
+    /** Someone else's events between `from` and `to` (UTC ISO), read through one of your Google accounts. */
+    'busy.get': { input: { email: string; from: string; to: string; fresh?: boolean }; output: BusyData }
+    /** The people whose availability the view shows. Kept in the plugin. */
+    'people.save': { input: { people: string[] }; output: { people: string[] } }
+    'people.load': { output: { people: string[] } }
+  }
+  interface PluginPanelEvents {
+    'auth.changed': AuthStatus
+  }
+}
+
+export type AuthStatus = { connected: boolean; storedIn: 'keychain' | 'storage' | null }
+
+export type MCal = {
+  id: string
+  accountId: string
+  /** google, o365, caldav, icloud... */
+  provider: string
+  name: string
+  color: string
+  /** The account's own address (its default calendar), when there is one. */
+  accountEmail: string | null
+  writable: boolean
+  isDefault: boolean
+  /** Morgen's own "show this calendar" flag, used until the view hides or shows it here. */
+  visibleInMorgen: boolean
+  sortOrder: number
+}
+
+export type CalData = { calendars: MCal[]; hidden: string[]; loadedAt: number }
+
+export type WeekAsk = { week: string; from: string; to: string; accounts: string[]; fresh?: boolean }
+
+export type WeekData = {
+  week: string
+  events: MEvent[]
+  loadedAt: number
+  /** Account id -> why its events could not be read. */
+  errors: Record<string, string>
+  /** Morgen points left in its 15-minute window, when known. */
+  remaining: number | null
+}
+
+export type Participant = {
+  /** The key Morgen uses for this person in `participants`. */
+  key: string
+  email: string
+  name: string
+  /** accepted, declined, tentative, needs-action */
+  status: string
+  organizer: boolean
+  /** The account owner (you). */
+  self: boolean
+}
+
+export type MEvent = {
+  id: string
+  accountId: string
+  calendarId: string
+  title: string
+  /** LocalDateTime, e.g. 2026-12-02T10:30:00, in `timeZone` (null for all-day). */
+  start: string
+  timeZone: string | null
+  /** ISO 8601, e.g. PT1H30M. */
+  duration: string
+  allDay: boolean
+  description: string
+  /** Cut, or turned from HTML into text: saving it would lose part of it, so it is read-only here. */
+  descriptionLocked: boolean
+  location: string
+  /** The key of that location in Morgen's `locations`, needed to change or clear it. */
+  locationKey: string | null
+  participants: Participant[]
+  /** Addresses of the people left out of `participants` (big events list the first 60). */
+  moreEmails: string[]
+  meet: string | null
+  free: boolean
+  masterEventId: string | null
+  recurrenceId: string | null
+  recurrenceIdTimeZone: string | null
+  /** Set when the event is a scheduled Morgen task. */
+  taskId: string | null
+  /** The task session's state: needs-action or completed. */
+  progress: string | null
+}
+
+export type EventRef = {
+  id: string
+  accountId: string
+  calendarId: string
+  masterEventId?: string | null
+  recurrenceId?: string | null
+  recurrenceIdTimeZone?: string | null
+}
+
+export type SeriesMode = 'single' | 'future' | 'all'
+
+export type EventDraft = {
+  accountId: string
+  calendarId: string
+  title: string
+  start: string
+  timeZone: string | null
+  duration: string
+  allDay: boolean
+  description?: string
+  location?: string
+  /** Email addresses to invite. */
+  invite?: string[]
+  /** Add a Google Meet / Teams room. */
+  videoCall?: boolean
+}
+
+export type EventPatch = {
+  title?: string
+  description?: string
+  location?: string
+  /** The event's current location key (MEvent.locationKey), when it has one. */
+  locationKey?: string | null
+  /** Timing: all four together, as Morgen requires. */
+  start?: string
+  timeZone?: string | null
+  duration?: string
+  allDay?: boolean
+  invite?: string[]
+  /** Participant keys to remove. */
+  uninvite?: string[]
+  videoCall?: boolean
+}
+
+export type MTask = {
+  id: string
+  title: string
+  description: string
+  /** See MEvent.descriptionLocked. */
+  descriptionLocked: boolean
+  /** LocalDateTime; a time of 23:59:59 means "this day, no time". */
+  due: string | null
+  timeZone: string | null
+  /** 0 none, 1 highest ... 9 lowest. */
+  priority: number
+  /** needs-action, in-process, completed, failed, cancelled */
+  progress: string
+  estimatedDuration: string | null
+  /** Morgen has planned it in the calendar. */
+  scheduled: boolean
+  updated: string | null
+}
+
+export type TaskData = { tasks: MTask[]; loadedAt: number; /** Morgen sent its maximum (100): there may be more. */ capped?: boolean }
+
+export type TaskDraft = {
+  title: string
+  due?: string | null
+  timeZone?: string | null
+  priority?: number
+  estimatedDuration?: string | null
+  description?: string
+}
+
+export type TaskPatch = {
+  title?: string
+  due?: string | null
+  timeZone?: string | null
+  priority?: number
+  estimatedDuration?: string | null
+  description?: string
+}
+
+export type BusyBlock = { start: string; timeZone: string | null; duration: string; allDay: boolean; free: boolean; title: string }
+
+export type BusyData = { email: string; blocks: BusyBlock[]; loadedAt: number }

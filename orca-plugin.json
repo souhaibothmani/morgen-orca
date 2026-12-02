@@ -1,0 +1,31 @@
+{
+  "manifestVersion": 2,
+  "id": "morgen-orca",
+  "name": "Morgen",
+  "version": "0.1.0",
+  "description": "Morgen in the Orca sidebar: your calendars in a 1-day or 3-day view, events, tasks, invites and availability.",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "morgen-orca",
+        "title": "Morgen",
+        "icon": "calendar",
+        "entry": "panel/index.html"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    }
+  ]
+}
