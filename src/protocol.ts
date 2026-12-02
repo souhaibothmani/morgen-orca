@@ -12,7 +12,9 @@ declare module 'orca' {
     /** Every calendar, and the ones hidden in this panel. The kept copy answers; `fresh` reads Morgen. */
     'cals.load': { input: { fresh?: boolean }; output: CalData }
     /** Which calendars the view hides. Kept in the plugin, not in Morgen (its API cannot set that). */
-    'cals.hide': { input: { hidden: string[] }; output: { hidden: string[] } }
+    'cals.hide': { input: { hidden: string[] }; output: { hidden: string[]; remind: Record<string, boolean> } }
+    /** Turns the 5-minute reminder of one calendar on or off (kept in the plugin, by calendar id). */
+    'cals.remind': { input: { calendarId: string; on: boolean }; output: { remind: Record<string, boolean> } }
     /**
      * The events of one week (Monday `week`, from `from` to `to`, UTC ISO) for the given accounts.
      * A kept copy answers at once (`fresh` waits for Morgen); one older than 5 min is read again
@@ -38,6 +40,8 @@ declare module 'orca' {
     /** The people whose availability the view shows. Kept in the plugin. */
     'people.save': { input: { people: string[] }; output: { people: string[] } }
     'people.load': { output: { people: string[] } }
+    /** The event of a reminder shown without a click target (Orca's own notification), once, if recent. */
+    'notify.pending': { output: { target: ReminderTarget | null } }
   }
   interface PluginPanelEvents {
     'auth.changed': AuthStatus
@@ -45,6 +49,8 @@ declare module 'orca' {
     'weeks.updated': { week: string }
     /** The same for the task list. */
     'tasks.updated': { loadedAt: number }
+    /** A reminder was clicked: open that event. */
+    'notify.open': { target: ReminderTarget }
   }
 }
 
@@ -70,7 +76,16 @@ export type MCal = {
   defaultAlertsAllDay: string[]
 }
 
-export type CalData = { calendars: MCal[]; hidden: string[]; loadedAt: number }
+export type CalData = {
+  calendars: MCal[]
+  hidden: string[]
+  loadedAt: number
+  /** Calendar id -> its 5-minute reminder is on. Your choice, else on for shown calendars you can write to. */
+  remind?: Record<string, boolean>
+}
+
+/** Where a reminder leads: the event, and its start (ms) to find the day and the occurrence. */
+export type ReminderTarget = { calendarId: string; eventId: string; start: number }
 
 export type WeekAsk = { week: string; from: string; to: string; accounts: string[]; fresh?: boolean }
 
@@ -131,6 +146,8 @@ export type MEvent = {
   taskId: string | null
   /** The task session's state: needs-action or completed. */
   progress: string | null
+  /** Morgen marks the event cancelled (it may still list it). */
+  cancelled?: boolean
 }
 
 export type EventRef = {

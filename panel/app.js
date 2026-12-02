@@ -81,6 +81,8 @@ const ICONS = {
   external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   bell: '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
+  bellOff:
+    '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M17 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 .258-1.742"/><path d="m2 2 20 20"/><path d="M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05"/>',
   eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
   user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
   more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
@@ -670,6 +672,7 @@ function closePage() {
   S.deleteArmed = false
   render()
   flushWanted()
+  openWaitingReminder()
 }
 
 function focusSoon(key) {
@@ -832,8 +835,20 @@ function menuPanel() {
       S.cals = { ...S.cals, hidden: next }
       render()
       const answer = await run(() => request('cals.hide', { hidden: next }), true)
-      if (answer) S.cals = { ...S.cals, hidden: answer.hidden }
+      if (answer) S.cals = { ...S.cals, hidden: answer.hidden, remind: answer.remind ?? S.cals.remind }
       void loadWeeks()
+    }
+    const remind = S.cals?.remind ?? {}
+    // The bell turns the 5-minute reminder on or off; it leaves the checkbox (visibility) alone.
+    const toggleRemind = async (e, c) => {
+      e.preventDefault()
+      e.stopPropagation()
+      const on = !remind[c.id]
+      S.cals = { ...S.cals, remind: { ...remind, [c.id]: on } }
+      render()
+      const answer = await run(() => request('cals.remind', { calendarId: c.id, on }), true)
+      S.cals = { ...S.cals, remind: answer ? answer.remind : remind }
+      render()
     }
     return h(
       'div',
@@ -851,7 +866,18 @@ function menuPanel() {
               h('input', { type: 'checkbox', checked: !off.has(c.id), onchange: () => toggle(c), style: { accentColor: c.color } }),
               h('span', { class: 'swatch', style: { background: c.color } }),
               h('span', { class: 'cal-name' }, c.name),
-              c.writable ? null : h('span', { class: 'tag' }, 'read-only')
+              c.writable ? null : h('span', { class: 'tag' }, 'read-only'),
+              h(
+                'button',
+                {
+                  class: 'remind-btn' + (remind[c.id] ? ' on' : ''),
+                  'aria-label': `${remind[c.id] ? 'Mute' : 'Turn on'} reminders for ${c.name}`,
+                  'aria-pressed': remind[c.id] ? 'true' : 'false',
+                  title: remind[c.id] ? 'Reminds 5 min before (click to mute)' : 'No reminder (click to remind 5 min before)',
+                  onclick: (e) => toggleRemind(e, c)
+                },
+                icon(remind[c.id] ? 'bell' : 'bellOff')
+              )
             )
           )
         )
@@ -1485,6 +1511,7 @@ function closePop() {
   S.pop = null
   render()
   flushWanted()
+  openWaitingReminder()
 }
 
 /** Runs `work` unless the same draft is already saving (two Enters would make two events). */
@@ -2506,6 +2533,60 @@ function poll() {
 setInterval(poll, 60_000)
 document.addEventListener('visibilitychange', poll)
 
+// ---------- reminders ----------
+
+/** A page, a new-event card, a question or a drag in progress: a reminder must not take it away. */
+const editing = () => !!(S.page || S.pop?.kind === 'create' || S.ask || drag)
+
+/** A reminder that came while something was being edited: it opens when that closes. */
+let waitingReminder = null
+function openWaitingReminder() {
+  const waiting = waitingReminder
+  waitingReminder = null
+  // Long after, the meeting is no longer what you are after.
+  if (waiting && Date.now() - waiting.at < 30 * MIN) void openTarget(waiting.target)
+}
+
+/** A reminder clicked (or shown while the panel was away): that event's day, and its card. */
+async function openTarget(target) {
+  if (!target || typeof target.eventId !== 'string' || !S.auth?.connected) return
+  if (editing()) {
+    waitingReminder = { target, at: Date.now() }
+    return
+  }
+  const startMs = Number(target.start)
+  const day = Number.isFinite(startMs) ? dayKey(startMs) : today()
+  const same = (e) => e.id === target.eventId && e.calendarId === target.calendarId
+  S.pop = null
+  S.menu = null
+  S.view = { ...S.view, tab: 'cal', start: shownDays().includes(day) && S.view.tab === 'cal' ? S.view.start : day }
+  saveView()
+  // The grid scrolls to an hour before the meeting.
+  if (Number.isFinite(startMs)) S.gridTop = Math.max(0, (minutesInDay(startMs, day) / 60 - 1) * HOUR_PX)
+  render()
+  const shown = () => allEvents([weekOf(day)]).find(same) ?? allEvents().find(same)
+  if (!shown()) await loadWeeks()
+  else void loadWeeks()
+  const ev = shown()
+  // Something else opened meanwhile: leave it.
+  if (ev && !editing() && !S.pop) openEvent(ev)
+}
+
+orca.plugin.on('notify.open', ({ target }) => {
+  void openTarget(target)
+  // The worker also keeps the target for a panel that was closed: this one took it.
+  request('notify.pending').catch(() => undefined)
+})
+
+/** Back in the panel: a reminder shown without a click target (Orca's own notification) may wait. */
+function takePending() {
+  if (document.visibilityState !== 'visible' || !S.auth?.connected) return
+  request('notify.pending')
+    .then((answer) => openTarget(answer?.target))
+    .catch(() => undefined)
+}
+document.addEventListener('visibilitychange', takePending)
+
 render()
 void run(() => request('auth.status')).then(async (answer) => {
   if (!answer) return
@@ -2517,4 +2598,5 @@ void run(() => request('auth.status')).then(async (answer) => {
   await loadCals()
   void loadWeeks()
   void loadTasks()
+  takePending()
 })

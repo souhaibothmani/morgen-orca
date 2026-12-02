@@ -24,6 +24,9 @@ const cals = [
   { id: 'c-side', accountId: 'a3', provider: 'google', name: 'side@gmail.com', color: '#d6409f', accountEmail: 'side@gmail.com', writable: true, isDefault: true, visibleInMorgen: true, sortOrder: 0, defaultAlerts: ['-PT10M'], defaultAlertsAllDay: ['-P1D'] }
 ]
 let hidden = []
+/** Reminder switches chosen in the panel; the rest follow shown + writable, as the worker does. */
+const chosen = {}
+const remindMap = () => Object.fromEntries(cals.map((c) => [c.id, c.id in chosen ? chosen[c.id] : c.writable && !hidden.includes(c.id)]))
 let people = location.hash.includes('people') ? ['robin.vale@acme.com'] : []
 let n = 0
 const me = { key: 'me', email: 'sam@acme.com', name: 'Sam', status: 'accepted', organizer: true, self: true }
@@ -98,8 +101,10 @@ const answers = {
     return { connected, storedIn: 'keychain' }
   },
   'auth.disconnect': () => ((connected = false), { connected, storedIn: null }),
-  'cals.load': () => ({ calendars: cals, hidden, loadedAt: Date.now() }),
-  'cals.hide': (x) => ((hidden = x.hidden), { hidden }),
+  'cals.load': () => ({ calendars: cals, hidden, loadedAt: Date.now(), remind: remindMap() }),
+  'cals.hide': (x) => ((hidden = x.hidden), { hidden, remind: remindMap() }),
+  'cals.remind': (x) => ((chosen[x.calendarId] = x.on), { remind: remindMap() }),
+  'notify.pending': () => ({ target: null }),
   'events.week': ({ week, accounts }) => ({ week, events: events.filter((e) => accounts.includes(e.accountId)), loadedAt: Date.now(), errors: {}, remaining: 250 }),
   'event.create': (d) => {
     const e = ev(d.calendarId, d.title, 0, '00:00', d.duration, { start: d.start, timeZone: d.timeZone, allDay: d.allDay, location: d.location || '', description: d.description || '', participants: d.invite?.length ? [me, ...d.invite.map((x) => p(x, 'needs-action'))] : [] })
@@ -166,3 +171,6 @@ window.orca = {
   },
   shell: { openExternal: async (url) => ((window.__opened = (window.__opened || []).concat([url])), { opened: true }) }
 }
+/** dev/check.mjs: a worker event (e.g. a reminder clicked), and the invented events. */
+window.__emit = (e, payload) => (handlers[e] || []).forEach((fn) => fn(payload))
+window.__events = () => events

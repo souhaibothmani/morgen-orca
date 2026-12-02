@@ -580,6 +580,39 @@ textarea.field {
   padding: 0 4px;
 }
 
+/* The reminder bell at the right of a calendar row: on = bell, muted = bell-off. */
+.remind-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+  opacity: 0.55;
+  cursor: pointer;
+}
+
+.remind-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.remind-btn.on {
+  color: var(--fg);
+  opacity: 0.9;
+}
+
+.remind-btn:hover,
+.remind-btn:focus-visible {
+  background: var(--soft);
+  opacity: 1;
+}
+
 .menu .linkish {
   margin-top: 10px;
   font-size: 12px;
