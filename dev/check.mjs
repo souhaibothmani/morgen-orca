@@ -96,6 +96,15 @@ ok((await page.locator('.ev.other').count()) >= 2, "Robin's events drawn as boxe
 ok((await page.locator('.ev.other:has-text("Client call")').count()) === 1, 'with their title')
 ok((await page.locator('.chip.other:has-text("Out of office")').count()) === 1, 'a whole-day block goes to the all-day row')
 await snap('06-people-boxes')
+// Press and drag on someone else's box still makes an event of yours.
+await page.locator('.ev.other:has-text("Client call")').scrollIntoViewIfNeeded()
+await page.waitForTimeout(100)
+const busyBox = await box('.ev.other:has-text("Client call")')
+if (busyBox) {
+  await page.mouse.click(busyBox.x + busyBox.width / 2, busyBox.y + 8)
+  ok(await page.waitForSelector('.pop-card', { timeout: 2000 }).then(() => true, () => false), "a click on a colleague's box opens a new event")
+  await page.keyboard.press('Escape')
+}
 
 // ---------- create by drag ----------
 await clearCalls()
@@ -263,6 +272,17 @@ await page.click('.pop-card [aria-label="Delete event"]')
 ok((await page.locator('.ev:has-text("Call with the")').count()) === 0, 'deleted at once')
 await page.waitForTimeout(150)
 ok((await calls('event.delete')).length === 1, 'and in Morgen')
+// A reload while a slow delete is on its way does not bring the event back.
+await page.evaluate(() => (window.__slow = 'event.delete'))
+await page.click('.ev:has-text("Design review") .ev-title')
+await page.click('.pop-card [aria-label="Delete event"]')
+await page.click('.pop-card [aria-label="Delete event"]')
+await page.click('[aria-label="Refresh"]')
+await page.waitForTimeout(300)
+ok((await page.locator('.ev:has-text("Design review")').count()) === 0, 'a load during the delete keeps it gone')
+await page.waitForTimeout(900)
+ok((await page.locator('.ev:has-text("Design review")').count()) === 0, 'still gone after Morgen answers')
+await page.evaluate(() => (window.__slow = null))
 
 // Morgen refuses a new event: it leaves the grid, the card comes back with what was typed.
 await page.evaluate(() => (window.__failNext = 'event.create'))

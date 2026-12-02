@@ -479,6 +479,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   let epoch = 0
   /** Two asks for the same week share one Morgen call. */
   const inFlight = new Map<string, Promise<WeekEntry>>()
+  /** Why the last background read of a week failed, by `week|account`, until one succeeds. */
+  const behindErrors = new Map<string, string>()
+  let tasksError: string | null = null
   /** Changes to kept weeks, numbered, for reads that were on their way (see `change`). */
   let seq = 0
   const journal: { seq: number; accountId: string; apply: (entry: WeekEntry) => void }[] = []
@@ -543,6 +546,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     weeks.clear()
     busy.clear()
     inFlight.clear()
+    behindErrors.clear()
+    tasksError = null
     journal.length = 0
     taskJournal.length = 0
     persistCals()
@@ -612,10 +617,20 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /** One background read per week and account at a time (fetchWeek shares one in flight). */
   function refreshBehind(ask: WeekAsk, accountId: string): void {
+    const id = `${ask.week}|${accountId}`
+    // Already on its way: the read that started it says when it lands (one post per read).
+    if (inFlight.has(id)) return
     const started = epoch
     fetchWeek(ask, accountId)
-      .then(() => epoch === started && orca.panels.post('weeks.updated', { week: ask.week }))
-      .catch((e: Fail) => orca.log(`background week ${ask.week} failed: ${e.message}`))
+      .then(() => {
+        behindErrors.delete(id)
+        if (epoch === started) orca.panels.post('weeks.updated', { week: ask.week })
+      })
+      .catch((e: Fail) => {
+        orca.log(`background week ${ask.week} failed: ${e.message}`)
+        // Shown with the copy on the next ask (a refused key already showed Connect).
+        if (epoch === started) behindErrors.set(id, e.message)
+      })
   }
 
   /** After a change: the event leaves every kept week of its account, and joins the weeks it falls in. */
@@ -721,6 +736,8 @@ export default function activate(orca: OrcaWorkerApi): void {
         // an old one is read again behind it and the panels hear when it lands.
         if (sameSpan && !ask.fresh) {
           if (!young && !lowBudget()) refreshBehind(ask, accountId)
+          const why = behindErrors.get(`${ask.week}|${accountId}`)
+          if (why) errors[accountId] = why
           return kept
         }
         try {
@@ -748,6 +765,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     const raw = await morgen<{ data: { event: RawEvent } }>('POST', '/events/create', { body: createBody(draft) })
     const event = toEvent(raw.data.event)
     placeEvent(event)
+    // A series comes back as one event: its days are read again (also by a read already on its way).
+    if (draft.repeat) staleAccount(event.accountId)
     return { event }
   })
 
@@ -811,10 +830,16 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (Date.now() - tasks.loadedAt >= TASKS_MS && !lowBudget() && !tasksLoading) {
         const started = epoch
         readTasks()
-          .then((t) => epoch === started && orca.panels.post('tasks.updated', { loadedAt: t.loadedAt }))
-          .catch((e: Fail) => orca.log(`background tasks failed: ${e.message}`))
+          .then((t) => {
+            tasksError = null
+            if (epoch === started) orca.panels.post('tasks.updated', { loadedAt: t.loadedAt })
+          })
+          .catch((e: Fail) => {
+            orca.log(`background tasks failed: ${e.message}`)
+            if (epoch === started) tasksError = e.message
+          })
       }
-      return tasks
+      return tasksError ? { ...tasks, error: tasksError } : tasks
     }
     return readTasks()
   })

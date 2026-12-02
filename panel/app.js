@@ -159,6 +159,8 @@ const S = {
   pending: 0,
   /** Changes on their way to Morgen. */
   syncing: 0,
+  /** Loads to run when no card, page or save is open (see flushWanted). */
+  want: { weeks: false, tasks: false },
   error: null,
   /** A question with buttons over everything (repeating events). */
   ask: null,
@@ -242,7 +244,9 @@ async function loadWeeks(fresh = false, extra = []) {
       const answer = await run(() => request('events.week', { week, ...weekSpan(week), accounts, fresh }), true)
       // An answer asked before a change made here may not have it yet: keep the copy shown
       // (the next poll brings Morgen's), unless there is none.
-      if (answer && (edits === mark || !S.weeks[week])) S.weeks[week] = answer
+      // ... nor while a save is on its way (the worker's copy may not have it yet).
+      if (answer && ((edits === mark && !S.syncing) || !S.weeks[week])) S.weeks[week] = answer
+      else if (answer) S.want.weeks = true
     })
   )
   render()
@@ -255,7 +259,9 @@ async function loadTasks(fresh = false) {
   const answer = await run(() => request('tasks.load', { fresh }), true)
   // Also after a failed or dropped answer: the next try waits its turn.
   S.tasksAt = Date.now()
-  if (answer && (edits === mark || !S.tasks)) {
+  if (answer && !((edits === mark && !S.syncing) || !S.tasks)) S.want.tasks = true
+  if (answer && ((edits === mark && !S.syncing) || !S.tasks)) {
+    S.tasksNote = answer.error || null
     S.tasksCapped = !!answer.capped
     S.tasks = answer.tasks
     // A task ticked here and open again in Morgen (reopened elsewhere) leaves the Done list.
@@ -290,6 +296,7 @@ async function loadBusy(fresh = false, emails = S.people, weeks = weeksFor(S.vie
 /** A person's busy intervals over the given days, as [start, end] instants. */
 function busyOf(email, days) {
   const out = []
+  const seen = new Set()
   let error = null
   for (const week of [...new Set(days.map(weekOf))]) {
     const got = S.busy[`${email}|${week}`]
@@ -299,6 +306,10 @@ function busyOf(email, days) {
       // All-day blocks that are busy (a day off) count; free ones (an office week) do not.
       if (b.free) continue
       const s = spanOf({ start: b.start, timeZone: b.timeZone, duration: b.duration, allDay: b.allDay })
+      // A block across two weeks comes in both: once is enough.
+      const id = `${s.startMs}|${s.endMs}|${b.title}`
+      if (seen.has(id)) continue
+      seen.add(id)
       out.push({ startMs: s.startMs, endMs: s.endMs, title: b.title, allDay: b.allDay || s.endMs - s.startMs >= 24 * HOUR })
     }
   }
@@ -323,18 +334,53 @@ function myBusy(days, skipId) {
  * A change shows at once and goes to Morgen in the background, so nothing waits on the sync.
  * `ok` takes Morgen's answer; if Morgen refuses, `undo` puts things back and the bar says why.
  */
-async function saveLater(label, send, ok, undo) {
+const queues = new Map()
+
+/**
+ * `own` (optional): { key, shown, current }. Saves of the same key (an event or task id) go one
+ * after the other, in the order made. `ok` and `undo` act only while the screen still shows what
+ * this save put there (`current() === shown`): a newer change on the same thing wins.
+ */
+function saveLater(label, send, ok, undo, own = {}) {
   S.syncing += 1
   render()
-  try {
-    ok(await send())
-  } catch (e) {
-    undo?.()
-    if (e && e.code === 'not_permitted' && /key|Connect|Not connected/i.test(e.message || '')) S.auth = { connected: false, storedIn: null }
-    S.error = `${label}: not saved in Morgen. ${(e && e.message) || e}`
-  } finally {
-    S.syncing -= 1
-    render()
+  const owns = () => !own.current || own.current() === own.shown
+  const before = (own.key && queues.get(own.key)) || Promise.resolve()
+  const mine = before
+    .catch(() => {})
+    .then(async () => {
+      try {
+        const answer = await send()
+        if (owns()) ok(answer)
+      } catch (e) {
+        if (owns()) undo?.()
+        if (e && e.code === 'not_permitted' && /key|Connect|Not connected/i.test(e.message || '')) S.auth = { connected: false, storedIn: null }
+        S.error = `${label}: not saved in Morgen. ${(e && e.message) || e}`
+      } finally {
+        S.syncing -= 1
+        render()
+        flushWanted()
+      }
+    })
+  if (own.key) {
+    queues.set(own.key, mine)
+    void mine.finally(() => queues.get(own.key) === mine && queues.delete(own.key))
+  }
+  return mine
+}
+
+const findEvent = (id) => allEvents().find((e) => e.id === id)
+
+/** Loads put off while a card, a page or a save was open, run once all are done. */
+function flushWanted() {
+  if (S.page || S.pop || S.syncing || !S.auth?.connected) return
+  if (S.want.weeks) {
+    S.want.weeks = false
+    void loadWeeks()
+  }
+  if (S.want.tasks) {
+    S.want.tasks = false
+    void loadTasks()
   }
 }
 
@@ -356,8 +402,13 @@ async function deleteEvent(ev) {
   void saveLater(
     `Delete "${ev.title || 'event'}"`,
     () => request('event.delete', { ref: refOf(ev), mode }),
-    () => mode && mode !== 'single' && void loadWeeks(true),
-    () => placeEvent(ev)
+    () => {
+      // Again: a load that landed meanwhile may have brought it back.
+      dropEvent(ev.id)
+      if (mode && mode !== 'single') void loadWeeks(true)
+    },
+    () => placeEvent(ev),
+    { key: ev.id, shown: undefined, current: () => findEvent(ev.id) }
   )
 }
 
@@ -416,7 +467,8 @@ async function moveEvent(ev, shift) {
     mode = await askSeries('Move')
     if (!mode) return render()
   }
-  placeEvent({ ...ev, ...timing })
+  const next = { ...ev, ...timing }
+  placeEvent(next)
   render()
   void saveLater(
     `Move "${ev.title || 'event'}"`,
@@ -425,7 +477,8 @@ async function moveEvent(ev, shift) {
       placeEvent(answer.event, ev.id)
       if (answer.reload) void loadWeeks(true)
     },
-    () => placeEvent(ev)
+    () => placeEvent(ev),
+    { key: ev.id, shown: next, current: () => findEvent(ev.id) }
   )
 }
 
@@ -473,7 +526,7 @@ async function moveTaskTo(task, day) {
 }
 
 /** A new task, shown at once (marked saving) and created in Morgen behind. */
-function createTask(input) {
+function createTask(input, onFail) {
   const tmp = { id: `tmp-${++tmpSeq}`, title: input.title, description: input.description || '', descriptionLocked: false, due: input.due ?? null, timeZone: input.timeZone ?? null, priority: input.priority || 0, progress: 'needs-action', estimatedDuration: input.estimatedDuration || null, scheduled: false, updated: new Date().toISOString() }
   keepTask(tmp)
   void saveLater(
@@ -486,7 +539,9 @@ function createTask(input) {
     () => {
       edits += 1
       S.tasks = (S.tasks ?? []).filter((t) => t.id !== tmp.id)
-    }
+      onFail?.()
+    },
+    { key: tmp.id, shown: tmp, current: () => findTask(tmp.id) }
   )
 }
 
@@ -495,7 +550,8 @@ async function addTask() {
   if (!title || S.adding) return
   S.adding = true
   try {
-    createTask({ title, ...dueOf(S.newTaskDay, '', ZONE) })
+    // Refused: the title comes back in the field, unless something else was typed there since.
+    createTask({ title, ...dueOf(S.newTaskDay, '', ZONE) }, () => !S.newTask.trim() && (S.newTask = title))
     if (S.newTask.trim() === title) S.newTask = ''
     const field = document.querySelector('[data-k="new-task"]')
     if (field) field.value = S.newTask
@@ -612,6 +668,7 @@ function closePage() {
   S.page = null
   S.deleteArmed = false
   render()
+  flushWanted()
 }
 
 function focusSoon(key) {
@@ -936,7 +993,6 @@ function calendarView() {
     return { timed, allDay }
   }
   const others = days.map(othersOn)
-  const barSpace = 0
 
   return h(
     'div',
@@ -980,7 +1036,7 @@ function calendarView() {
         'div',
         { class: 'grid', style: { height: 24 * HOUR_PX + 'px' } },
         h('div', { class: 'hours' }, Array.from({ length: 24 }, (_, hr) => h('div', { class: 'hour', style: { top: hr * HOUR_PX + 'px' } }, hr ? `${String(hr).padStart(2, '0')}:00` : ''))),
-        days.map((d, i) => dayColumn(d, [...perDay[i].timed, ...others[i].timed], barSpace))
+        days.map((d, i) => dayColumn(d, [...perDay[i].timed, ...others[i].timed]))
       )
     ),
     loading && !busyNow() ? null : null
@@ -995,7 +1051,7 @@ function allDayChip(ev) {
       class: 'chip event' + (isTmp(ev.id) ? ' saving' : '') + (declined(ev) ? ' declined' : ''),
       style: { '--c': color },
       title: ev.title,
-      onpointerdown: (e) => startChipDrag(e, { kind: 'event', ev })
+      onpointerdown: (e) => (isTmp(ev.id) ? e.stopPropagation() : startChipDrag(e, { kind: 'event', ev }))
     },
     h('span', { class: 'chip-text' }, ev.title || '(no title)')
   )
@@ -1015,13 +1071,12 @@ function taskChip(t) {
   )
 }
 
-function dayColumn(day, timed, barSpace) {
+function dayColumn(day, timed) {
   const placed = layout(timed)
   const now = Date.now()
   const col = h('div', {
     class: 'col' + (day === today() ? ' today' : ''),
     'data-day': day,
-    style: { '--bars': barSpace + 'px' },
     onpointerdown: (e) => e.target === e.currentTarget && startCreateDrag(e, day)
   })
   for (const item of placed) col.append(item.other ? otherBlock(item, day) : eventBlock(item, day))
@@ -1033,7 +1088,7 @@ function dayColumn(day, timed, barSpace) {
     col.append(
       h(
         'div',
-        { class: 'ev ghost', style: { top: (a / 60) * HOUR_PX + 'px', height: Math.max(16, ((b - a) / 60) * HOUR_PX - 1) + 'px', left: '0', width: 'calc(100% - var(--bars) - 2px)', '--c': calsById().get(S.pop.draft.calendarId)?.color ?? 'var(--primary)' } },
+        { class: 'ev ghost', style: { top: (a / 60) * HOUR_PX + 'px', height: Math.max(16, ((b - a) / 60) * HOUR_PX - 1) + 'px', left: '0', width: 'calc(100% - 2px)', '--c': calsById().get(S.pop.draft.calendarId)?.color ?? 'var(--primary)' } },
         h('div', { class: 'ev-title' }, h('span', null, S.pop.draft.title || 'New event')),
         h('div', { class: 'ev-time' }, `${hhmm(making.startMs)} – ${hhmm(making.endMs)}`)
       )
@@ -1055,7 +1110,9 @@ function otherBlock(item, day) {
     {
       class: 'ev other' + (height < 30 ? ' short' : height < 46 ? ' mid' : ''),
       style: { top: top + 'px', height: height + 'px', left: `calc(100% * ${col / cols})`, width: `calc(100% / ${cols} - 2px)`, '--c': ev.person.color },
-      title: `${name}: ${ev.title || 'busy'}\n${time}`
+      title: `${name}: ${ev.title || 'busy'}\n${time}`,
+      // Someone else's time is still yours to plan on: press and drag makes an event here.
+      onpointerdown: (e) => startCreateDrag(e, day, e.currentTarget.parentElement)
     },
     h('div', { class: 'ev-title' }, h('span', { class: 'who', style: { background: ev.person.color } }, initials(ev.person.email)), h('span', null, ev.title || 'Busy'), height < 30 ? h('span', { class: 'ev-time inline-time' }, hhmm(span.startMs)) : null),
     height < 30 ? null : h('div', { class: 'ev-time' }, time)
@@ -1087,12 +1144,13 @@ function eventBlock(item, day) {
       style: {
         top: top + 'px',
         height: height + 'px',
-        left: `calc((100% - var(--bars)) * ${col / cols})`,
-        width: `calc((100% - var(--bars)) / ${cols} - 2px)`,
+        left: `calc(100% * ${col / cols})`,
+        width: `calc(100% / ${cols} - 2px)`,
         '--c': color
       },
       title: `${ev.title || '(no title)'}\n${hhmm(item.span.startMs)}–${hhmm(item.span.endMs)}`,
-      onpointerdown: (e) => startEventDrag(e, ev, item)
+      // An event still on its way to Morgen has no id yet: it does nothing (and makes nothing under it).
+      onpointerdown: (e) => (isTmp(ev.id) ? e.stopPropagation() : startEventDrag(e, ev, item))
     },
     h(
       'div',
@@ -1186,13 +1244,12 @@ function startEventDrag(e, ev, item) {
 }
 
 /** Press and drag on an empty part of a day: the new event's time. A plain click: 30 min. */
-function startCreateDrag(e, day) {
+function startCreateDrag(e, day, col = e.currentTarget) {
   if (e.button !== 0) return
-  const col = e.currentTarget
   const rect = col.getBoundingClientRect()
   const y0 = e.clientY - rect.top
   const startMin = Math.floor(((y0 / HOUR_PX) * 60) / SNAP) * SNAP
-  const ghost = h('div', { class: 'ev ghost', style: { top: (startMin / 60) * HOUR_PX + 'px', height: HOUR_PX / 2 - 1 + 'px', left: '0', width: 'calc(100% - var(--bars) - 2px)' } }, h('div', { class: 'ev-time' }, ''))
+  const ghost = h('div', { class: 'ev ghost', style: { top: (startMin / 60) * HOUR_PX + 'px', height: HOUR_PX / 2 - 1 + 'px', left: '0', width: 'calc(100% - 2px)' } }, h('div', { class: 'ev-time' }, ''))
   let endMin = startMin + 30
   const show = () => {
     const a = Math.min(startMin, endMin)
@@ -1324,6 +1381,7 @@ function tasksView() {
     section('Upcoming', s.upcoming),
     section('No date', s.nodate),
     S.done.length ? section('Done here', S.done) : null,
+    S.tasksNote ? h('p', { class: 'muted small red' }, `Not read again from Morgen: ${S.tasksNote}`) : null,
     S.tasksCapped ? h('p', { class: 'muted small' }, 'Morgen sends at most 100 open tasks: some may be missing here.') : null,
     !s.overdue.length && !s.today.length && !s.upcoming.length && !s.nodate.length ? h('p', { class: 'muted center' }, 'No open tasks.') : null
   )
@@ -1424,6 +1482,7 @@ function avatar(p) {
 function closePop() {
   S.pop = null
   render()
+  flushWanted()
 }
 
 /** Runs `work` unless the same draft is already saving (two Enters would make two events). */
@@ -1500,7 +1559,8 @@ function createEvent(d) {
       dropEvent(tmp.id)
       // Nothing typed is lost: the card opens again with it.
       if (!S.pop && !S.page) S.pop = { kind: 'create', mode: 'event', draft: d, anchor: 80 }
-    }
+    },
+    { key: tmp.id, shown: tmp, current: () => findEvent(tmp.id) }
   )
   return true
 }
@@ -1513,7 +1573,8 @@ async function rsvp(ev, status) {
     mode = await askSeries('Answer')
     if (!mode) return
   }
-  placeEvent({ ...ev, participants: ev.participants.map((p) => (p.self ? { ...p, status } : p)) })
+  const next = { ...ev, participants: ev.participants.map((p) => (p.self ? { ...p, status } : p)) }
+  placeEvent(next)
   render()
   void saveLater(
     'Your answer',
@@ -1525,7 +1586,8 @@ async function rsvp(ev, status) {
         void loadWeeks(true)
       } else placeEvent(answer.event, ev.id)
     },
-    () => placeEvent(ev)
+    () => placeEvent(ev),
+    { key: ev.id, shown: next, current: () => findEvent(ev.id) }
   )
 }
 
@@ -1672,7 +1734,9 @@ function createCard() {
   const save = () => guarded(d, saveNow)
   const saveNow = async () => {
     if (task) {
-      createTask({ title: d.title.trim() || 'Task', ...dueOf(d.date, '', ZONE), description: d.description })
+      createTask({ title: d.title.trim() || 'Task', ...dueOf(d.date, '', ZONE), description: d.description }, () => {
+        if (!S.pop && !S.page) S.pop = { kind: 'create', mode: 'task', draft: d, anchor: 80 }
+      })
       return closePop()
     }
     if (createEvent(d)) closePop()
@@ -1847,7 +1911,8 @@ function eventPage() {
       mode = await askSeries('Change')
       if (!mode) return
     }
-    placeEvent(applyPatch(ev, patch))
+    const next = applyPatch(ev, patch)
+    placeEvent(next)
     closePage()
     void saveLater(
       `Change "${ev.title || 'event'}"`,
@@ -1860,7 +1925,8 @@ function eventPage() {
         placeEvent(ev)
         // What was typed comes back with the page.
         if (!S.pop && !S.page) S.page = { kind: 'event', ev, draft: d }
-      }
+      },
+      { key: ev.id, shown: next, current: () => findEvent(ev.id) }
     )
   }
 
@@ -2137,7 +2203,9 @@ function taskPage() {
     }
     const due = dueOf(d.day, d.time, ZONE)
     if (!task) {
-      createTask({ title: d.title.trim(), ...due, priority: Number(d.priority) || 0, estimatedDuration: d.estimate || null, description: d.description })
+      createTask({ title: d.title.trim(), ...due, priority: Number(d.priority) || 0, estimatedDuration: d.estimate || null, description: d.description }, () => {
+        if (!S.pop && !S.page) S.page = { kind: 'task', task: null, draft: d }
+      })
       return closePage()
     }
     const patch = {}
@@ -2147,13 +2215,15 @@ function taskPage() {
     if ((d.estimate || null) !== (task.estimatedDuration || null)) patch.estimatedDuration = d.estimate || null
     if (d.description !== (task.description || '')) patch.description = d.description
     if (!Object.keys(patch).length) return closePage()
-    keepTask({ ...task, ...patch })
+    const next = { ...task, ...patch }
+    keepTask(next)
     closePage()
     void saveLater(
       `Change "${task.title}"`,
       () => request('task.update', { id: task.id, patch }),
       (answer) => keepTask(answer.task),
-      () => keepTask(task)
+      () => keepTask(task),
+      { key: task.id, shown: next, current: () => findTask(task.id) }
     )
   }
   const remove = async () => {
@@ -2165,7 +2235,13 @@ function taskPage() {
     S.tasks = (S.tasks ?? []).filter((t) => t.id !== task.id)
     S.done = S.done.filter((t) => t.id !== task.id)
     closePage()
-    void saveLater(`Delete "${task.title}"`, () => request('task.delete', { id: task.id }), () => {}, () => keepTask(task))
+    const gone = () => {
+      edits += 1
+      S.tasks = (S.tasks ?? []).filter((t) => t.id !== task.id)
+      S.done = S.done.filter((t) => t.id !== task.id)
+    }
+    // `ok` removes it again: a load that landed meanwhile may have brought it back.
+    void saveLater(`Delete "${task.title}"`, () => request('task.delete', { id: task.id }), gone, () => keepTask(task), { key: task.id, shown: undefined, current: () => findTask(task.id) ?? undefined })
   }
   const estimates = ['', 'PT15M', 'PT30M', 'PT45M', 'PT1H', 'PT1H30M', 'PT2H', 'PT3H', 'PT4H']
   if (d.estimate && !estimates.includes(d.estimate)) estimates.push(d.estimate)
@@ -2383,11 +2459,16 @@ document.addEventListener('keydown', (e) => {
 // ---------- start ----------
 
 // The worker read a week or the tasks again behind its copy: take its copy (no Morgen call).
+// With a card, a page or a save open, they wait (flushWanted): a redraw would take a half-typed field.
 orca.plugin.on('weeks.updated', ({ week }) => {
-  if (S.auth?.connected && S.weeks[week]) void loadWeeks(false, [week])
+  if (!S.auth?.connected || !S.weeks[week]) return
+  if (S.page || S.pop || S.syncing) S.want.weeks = true
+  else void loadWeeks(false, [week])
 })
 orca.plugin.on('tasks.updated', () => {
-  if (S.auth?.connected) void loadTasks()
+  if (!S.auth?.connected) return
+  if (S.page || S.pop || S.syncing) S.want.tasks = true
+  else void loadTasks()
 })
 
 orca.plugin.on('auth.changed', (payload) => {
@@ -2409,7 +2490,7 @@ orca.plugin.on('auth.changed', (payload) => {
  * younger than 5 min (events) or 1 min (tasks), so Morgen is read at most that often.
  */
 function poll() {
-  if (document.visibilityState !== 'visible' || !S.auth?.connected || busyNow() || drag) return
+  if (document.visibilityState !== 'visible' || !S.auth?.connected || busyNow() || S.syncing || drag) return
   // A card or page being filled in is not redrawn by loads under it (focus, a half-typed time).
   if (S.page || S.pop) {
     // Only the now line moves; a redraw would take the focus from a field being typed in.

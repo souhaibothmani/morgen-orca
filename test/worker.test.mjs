@@ -499,3 +499,27 @@ test('tasks are kept across starts and answer at once', async () => {
   assert.equal(data.tasks.length, 1)
   assert.equal(calls.filter((c) => c.path === '/tasks/list').length, 0, 'no wait on Morgen')
 })
+
+test('a failed background read shows with the copy; a new series is read again', async () => {
+  const o = await connected()
+  await o.ask('events.week', { ...week, accounts: [A1] })
+  const realNow = Date.now
+  Date.now = () => realNow() + 6 * 60_000
+  try {
+    morgen.fail['/events/list'] = { status: 500, message: 'down' }
+    await o.ask('events.week', { ...week, accounts: [A1] })
+    await new Promise((r) => setTimeout(r, 20))
+    const data = await o.ask('events.week', { ...week, accounts: [A1] })
+    assert.equal(data.events.length, 1, 'the copy still shows')
+    assert.match(data.errors[A1], /500: down/)
+  } finally {
+    Date.now = realNow
+    delete morgen.fail['/events/list']
+  }
+  await o.ask('events.week', { ...week, accounts: [A1], fresh: true })
+  await o.ask('event.create', { accountId: A1, calendarId: C1, title: 'Gym', start: '2026-12-02T07:00:00', timeZone: 'Europe/Brussels', duration: 'PT1H', allDay: false, repeat: 'weekly' })
+  calls.length = 0
+  await o.ask('events.week', { ...week, accounts: [A1] })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(calls.filter((c) => c.path === '/events/list').length, 1, 'the series week is read again')
+})

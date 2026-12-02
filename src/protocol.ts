@@ -202,7 +202,14 @@ export type MTask = {
   updated: string | null
 }
 
-export type TaskData = { tasks: MTask[]; loadedAt: number; /** Morgen sent its maximum (100): there may be more. */ capped?: boolean }
+export type TaskData = {
+  tasks: MTask[]
+  loadedAt: number
+  /** Morgen sent its maximum (100): there may be more. */
+  capped?: boolean
+  /** Why the last background read failed (the list is the kept copy). */
+  error?: string
+}
 
 export type TaskDraft = {
   title: string

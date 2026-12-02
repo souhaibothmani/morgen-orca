@@ -1566,11 +1566,15 @@ select.bare {
 }
 
 /* An event on its way to Morgen: shown at once, not movable until Morgen gives it an id. */
-.ev.saving,
-.task-row.saving,
-.chip.saving {
+.task-row.saving {
   opacity: 0.7;
   pointer-events: none;
+}
+
+.ev.saving,
+.chip.saving {
+  opacity: 0.7;
+  cursor: progress;
   background-image: repeating-linear-gradient(135deg, transparent 0 8px, color-mix(in srgb, var(--c) 18%, transparent) 8px 12px);
 }
 

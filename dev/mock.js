@@ -148,7 +148,7 @@ window.orca = {
       window.__calls.push({ name, input: structuredClone(input ?? null) })
       const asked = new TextEncoder().encode(JSON.stringify({ name, input })).length
       if (asked > 66_560) throw Object.assign(new Error('message too large'), { code: 'too_large' })
-      await new Promise((r) => setTimeout(r, 20))
+      await new Promise((r) => setTimeout(r, window.__slow === name ? 800 : 20))
       // dev/check.mjs sets this to see a refused save put things back.
       if (window.__failNext === name) {
         window.__failNext = null
