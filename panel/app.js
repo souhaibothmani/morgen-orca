@@ -456,6 +456,7 @@ function askSeries(verb) {
         S.ask = null
         resolve(v)
         render()
+        setTimeout(openWaitingReminder, 0)
       }
     }
     render()
@@ -847,7 +848,8 @@ function menuPanel() {
       S.cals = { ...S.cals, remind: { ...remind, [c.id]: on } }
       render()
       const answer = await run(() => request('cals.remind', { calendarId: c.id, on }), true)
-      S.cals = { ...S.cals, remind: answer ? answer.remind : remind }
+      // Refused: only this bell goes back (another one may have changed meanwhile).
+      S.cals = { ...S.cals, remind: answer ? answer.remind : { ...(S.cals?.remind ?? {}), [c.id]: !on } }
       render()
     }
     return h(
@@ -1253,6 +1255,7 @@ function startEventDrag(e, ev, item) {
     el.removeEventListener('pointercancel', onUp)
     const d = drag
     drag = null
+    setTimeout(openWaitingReminder, 0)
     if (!d.moved) {
       if (renderWanted) render()
       return openEvent(ev, d.y - root.getBoundingClientRect().top + 10)
@@ -1302,6 +1305,7 @@ function startCreateDrag(e, day, col = e.currentTarget) {
     col.removeEventListener('pointercancel', onUp)
     const moved = drag.moved
     drag = null
+    setTimeout(openWaitingReminder, 0)
     ghost.remove()
     const a = moved ? Math.min(startMin, endMin) : startMin
     const b = moved ? Math.max(startMin + SNAP, endMin) : startMin + 30
@@ -1342,6 +1346,7 @@ function startChipDrag(e, what) {
     chip.removeEventListener('pointercancel', onUp)
     const moved = drag.moved
     drag = null
+    setTimeout(openWaitingReminder, 0)
     float?.remove()
     chip.classList.remove('dragging')
     if (!moved) return what.kind === 'event' ? openEvent(what.ev, y0 - root.getBoundingClientRect().top + 10) : openTask(what.task)
@@ -2557,6 +2562,8 @@ async function openTarget(target) {
   const startMs = Number(target.start)
   const day = Number.isFinite(startMs) ? dayKey(startMs) : today()
   const same = (e) => e.id === target.eventId && e.calendarId === target.calendarId
+  // Already open (a click, then the same target again on coming back).
+  if (S.pop?.kind === 'view' && same(S.pop.ev)) return
   S.pop = null
   S.menu = null
   S.view = { ...S.view, tab: 'cal', start: shownDays().includes(day) && S.view.tab === 'cal' ? S.view.start : day }

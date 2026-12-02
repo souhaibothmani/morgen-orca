@@ -769,6 +769,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     return result
   })
 
+  let remindWrites: Promise<unknown> = Promise.resolve()
+
   async function chosenReminders(): Promise<Record<string, boolean>> {
     const stored = await orca.storage.get(REMIND_KEY)
     return stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as Record<string, boolean>) : {}
@@ -795,10 +797,15 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('cals.remind', async ({ calendarId, on }) => {
     if (typeof calendarId !== 'string' || !calendarId) throw fail('invalid_params', 'Which calendar?')
-    const chosen = { ...(await chosenReminders()), [calendarId]: !!on }
-    // Calendars gone from Morgen leave the list.
-    if (cals) for (const id of Object.keys(chosen)) if (!cals.calendars.some((c) => c.id === id)) delete chosen[id]
-    await orca.storage.set(REMIND_KEY, chosen)
+    // One change at a time: two quick clicks must not read the same old list.
+    const work = remindWrites.then(async () => {
+      const chosen = { ...(await chosenReminders()), [calendarId]: !!on }
+      // Calendars gone from Morgen leave the list.
+      if (cals) for (const id of Object.keys(chosen)) if (!cals.calendars.some((c) => c.id === id)) delete chosen[id]
+      await orca.storage.set(REMIND_KEY, chosen)
+    })
+    remindWrites = work.catch(() => undefined)
+    await work
     return { remind: await remindOf(cals) }
   })
 
@@ -1074,6 +1081,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   const failedAt = new Map<string, number>()
   /** What the status bar item shows now, so Orca is told only of a change. */
   let statusShown = ''
+  let calsFailedAt = -Infinity
+  /** Set by deactivate(): a check on its way shows nothing more. */
+  let stopped = false
 
   async function showStatus(item: StatusItem): Promise<void> {
     const text = JSON.stringify(item)
@@ -1097,7 +1107,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     try {
       await hydrate()
       if (!(await readKey(orca))) return await showStatus({ id: 'next', visible: false })
-      const data = cals ?? (await loadCals(false))
+      // No calendars kept and the last read failed: wait before paying 10 points again.
+      if (!cals && Date.now() - calsFailedAt < REMIND_STALE_MS / 2) return
+      let data: CalData
+      try {
+        data = cals ?? (await loadCals(false))
+      } catch (error) {
+        calsFailedAt = Date.now()
+        throw error
+      }
       const on = remindMap(data.calendars, data.hidden, await chosenReminders())
       const hiddenIds = new Set(data.hidden)
       const shown = new Set(data.calendars.filter((c) => !hiddenIds.has(c.id)).map((c) => c.id))
@@ -1141,6 +1159,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       for (const d of due) reminded[d.key] = Date.now()
       await orca.storage.set(REMINDED_KEY, reminded)
       for (const d of due) {
+        if (stopped) return
         try {
           await notifier.show(reminderNote(d, byId.get(d.ev.calendarId), Date.now()))
         } catch (error) {
@@ -1167,6 +1186,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     unref(first)
   }
   stopWorker = () => {
+    stopped = true
     if (timer !== null) clearInterval(timer)
     if (first !== null) clearTimeout(first)
     timer = first = null

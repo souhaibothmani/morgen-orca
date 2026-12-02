@@ -323,3 +323,10 @@ test('status bar: a started meeting shows "now" before the next one; not connect
   await checkReminders()
   assert.deepEqual(off.callsOf('statusBar.update'), [{ id: 'next', visible: false }])
 })
+
+test('two quick bells: both choices are kept', async () => {
+  const o = fakeOrca()
+  await o.ask('cals.load')
+  await Promise.all([o.ask('cals.remind', { calendarId: C1, on: false }), o.ask('cals.remind', { calendarId: 'hol', on: true })])
+  assert.deepEqual(o.storage.get('morgen.remind'), { [C1]: false, hol: true })
+})
