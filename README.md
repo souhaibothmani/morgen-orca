@@ -5,13 +5,21 @@ view, with your Morgen tasks.
 
 - **Calendar**: `1D` / `3D` at the top right (kept between starts), `‹ ›` and **Today**. Events
   take their calendar's colour; overlapping ones sit side by side; a red line shows now.
-  - **Create**: click an empty time (30 min), or press and drag over the time you want.
-    Double-click the all-day row for an all-day event. Or **+ → New event**.
+  - **Create**: click an empty time (30 min), or press and drag over the time you want. A small
+    card opens there, like Morgen's: the title is already selected, so type and press Enter. It
+    also has notes, attendees, all-day, start and end, repeat, location, a Google Meet / Teams
+    room, and busy or free. **Task** at the top of the card makes a Morgen task for that day
+    instead. **Find a time and more** opens the whole page. Double-click the all-day row for an
+    all-day event, or use **+ → New event**.
   - **Move**: drag an event up or down (15-min steps), or sideways to another day in 3D. Drag its
     bottom edge to change its length. All-day events and tasks move by dragging them to another
     day in the all-day row. A repeating event asks: only this one, this and following, or all.
-  - **Open**: click an event. Change title, time, calendar (new events), guests, location, video
-    call and description. Delete asks twice.
+  - **Look at an event**: a click opens a card, like Morgen's: calendar, title, description (long
+    ones fold, links open in the browser), attendees with their answer (expand for the list),
+    start, end, time zone, repeat, location, video call with **Join**, reminder, busy or free.
+    When you are invited, **Decline / Maybe / Accept** answer the organizer. Only **More**, at
+    the bottom right, opens the whole page to edit (title, time, guests, find a time, location,
+    description) or delete it.
   - **Calendars** (the layers button): tick which calendars show. Kept in the plugin (Morgen's
     API cannot change the "visible" switch of its own app), so hiding one here does not hide it
     in Morgen. Holidays and birthdays calendars are read-only.

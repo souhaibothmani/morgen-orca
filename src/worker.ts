@@ -122,6 +122,7 @@ type RawCal = {
   isDefault?: boolean
   sortOrder?: number
   myRights?: { mayWriteAll?: boolean; mayWriteOwn?: boolean }
+  defaultAlertsWithTime?: Record<string, { trigger?: { offset?: string } } | null>
   'morgen.so:metadata'?: { visible?: boolean; overrideColor?: string; overrideName?: string }
 }
 
@@ -144,9 +145,16 @@ export function toCals(raw: RawCal[]): MCal[] {
       writable: !!(c.myRights?.mayWriteAll || c.myRights?.mayWriteOwn),
       isDefault: !!c.isDefault,
       visibleInMorgen: meta.visible !== false,
-      sortOrder: c.sortOrder ?? 0
+      sortOrder: c.sortOrder ?? 0,
+      defaultAlerts: offsetsOf(c.defaultAlertsWithTime)
     }
   })
+}
+
+function offsetsOf(alerts: Record<string, { trigger?: { offset?: string } } | null> | undefined): string[] {
+  return Object.values(alerts ?? {})
+    .map((a) => a?.trigger?.offset ?? '')
+    .filter(Boolean)
 }
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", apos: "'", nbsp: ' ' }
@@ -189,6 +197,9 @@ type RawEvent = {
   duration?: string
   showWithoutTime?: boolean
   freeBusyStatus?: string
+  privacy?: string
+  alerts?: Record<string, { trigger?: { offset?: string } } | null>
+  useDefaultAlerts?: boolean
   locations?: Record<string, { name?: string }>
   participants?: Record<string, RawParticipant>
   masterEventId?: string
@@ -241,6 +252,8 @@ export function toEvent(raw: RawEvent): MEvent {
     moreEmails: all.slice(MAX_PARTICIPANTS, 1000).map(([, p]) => (p.email ?? '').toLowerCase()).filter(Boolean),
     meet: raw['google.com:hangoutLink'] || raw['morgen.so:derived']?.virtualRoom?.url || null,
     free: raw.freeBusyStatus === 'free',
+    privacy: raw.privacy ?? 'public',
+    alerts: raw.useDefaultAlerts ? null : offsetsOf(raw.alerts),
     masterEventId: raw.masterEventId ?? null,
     recurrenceId: raw.recurrenceId ?? null,
     recurrenceIdTimeZone: raw.recurrenceIdTimeZone ?? null,
@@ -334,7 +347,31 @@ export function createBody(draft: EventDraft): Record<string, unknown> {
   const invite = cleanEmails(draft.invite)
   if (invite.length) body.participants = Object.fromEntries(invite.map((e) => [e, attendee(e)]))
   if (draft.videoCall) body['morgen.so:requestVirtualRoom'] = 'default'
+  if (draft.free) body.freeBusyStatus = 'free'
+  const rule = repeatRule(draft.repeat, draft.start)
+  if (rule) body.recurrenceRules = [rule]
   return body
+}
+
+const WEEKDAY_CODES = ['su', 'mo', 'tu', 'we', 'th', 'fr', 'sa']
+
+/** A repeat choice as Morgen's recurrence rule (verified live: weekly by day). */
+export function repeatRule(repeat: string | undefined, start: string): Record<string, unknown> | null {
+  if (!repeat) return null
+  const rule = (frequency: string, days?: string[]) => ({
+    '@type': 'RecurrenceRule',
+    frequency,
+    interval: 1,
+    ...(days ? { byDay: days.map((day) => ({ '@type': 'NDay', day })) } : {})
+  })
+  const [y, m, d] = start.slice(0, 10).split('-').map(Number)
+  const weekday = WEEKDAY_CODES[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]
+  if (repeat === 'daily') return rule('daily')
+  if (repeat === 'weekdays') return rule('weekly', ['mo', 'tu', 'we', 'th', 'fr'])
+  if (repeat === 'weekly') return rule('weekly', [weekday])
+  if (repeat === 'monthly') return rule('monthly')
+  if (repeat === 'yearly') return rule('yearly')
+  throw fail('invalid_params', `Unknown repeat "${repeat}".`)
 }
 
 /** The body of /events/update: only what changed, timing always as four fields together. */
@@ -367,6 +404,7 @@ export function updateBody(ref: EventRef, patch: EventPatch): Record<string, unk
   for (const k of patch.uninvite ?? []) people[k] = null
   if (Object.keys(people).length) body.participants = people
   if (patch.videoCall) body['morgen.so:requestVirtualRoom'] = 'default'
+  if (patch.free !== undefined) body.freeBusyStatus = patch.free ? 'free' : 'busy'
   return body
 }
 
@@ -695,6 +733,25 @@ export default function activate(orca: OrcaWorkerApi): void {
       body: updateBody(ref, patch),
       query: series ? { seriesUpdateMode: mode as SeriesMode } : undefined
     })
+    const event = toEvent(raw)
+    if (series) staleAccount(ref.accountId)
+    else placeEvent(event, ref.id)
+    return { event, reload: series }
+  })
+
+  orca.panels.handle('event.rsvp', async ({ ref, self, status, mode }) => {
+    if (!['accepted', 'tentative', 'declined'].includes(status)) throw fail('invalid_params', `Unknown answer "${status}".`)
+    const series = !!(ref.masterEventId && mode && mode !== 'single')
+    // Morgen wants the whole participant, roles included (verified live), keyed as it listed them.
+    const body = {
+      accountId: ref.accountId,
+      calendarId: ref.calendarId,
+      id: ref.id,
+      participants: {
+        [self.key]: { '@type': 'Participant', email: self.email, roles: { attendee: true, ...(self.organizer ? { owner: true } : {}) }, participationStatus: status }
+      }
+    }
+    const raw = await morgen<RawEvent>('POST', '/events/update', { body, query: series ? { seriesUpdateMode: mode as SeriesMode } : undefined })
     const event = toEvent(raw)
     if (series) staleAccount(ref.accountId)
     else placeEvent(event, ref.id)

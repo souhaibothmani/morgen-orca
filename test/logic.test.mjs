@@ -7,6 +7,7 @@ import {
   HOUR,
   MIN,
   addDays,
+  alertLabel,
   atLocal,
   draftOf,
   minutesInDay,
@@ -201,4 +202,15 @@ test('re-inviting someone hidden by the 60-people cut is not a new invite', () =
   const d = draftOf(big)
   d.guests = ['hidden@acme.com']
   assert.equal(eventPatch(big, d, 'Europe/Brussels'), null)
+})
+
+test('reminders in words; busy or free is part of an edit', () => {
+  assert.equal(alertLabel('-PT10M'), '10m before')
+  assert.equal(alertLabel('-PT1H'), '1h before')
+  assert.equal(alertLabel('-P1D'), '1 day before')
+  assert.equal(alertLabel('PT0M'), 'At start')
+  const e = ev({ free: false })
+  const d = draftOf(e)
+  d.free = true
+  assert.deepEqual(eventPatch(e, d, 'Europe/Brussels'), { free: true })
 })

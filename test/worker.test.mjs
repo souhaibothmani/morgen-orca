@@ -2,7 +2,7 @@
 // node --experimental-strip-types --test test/
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import activate, { cleanKey, createBody, htmlToText, personCalendarId, toCals, updateBody } from '../src/worker.ts'
+import activate, { cleanKey, createBody, htmlToText, personCalendarId, repeatRule, toCals, updateBody } from '../src/worker.ts'
 
 const A1 = 'acc1'
 const A2 = 'acc2'
@@ -451,4 +451,20 @@ test('availability: a refused calendar is not asked again for 30 min; under 150 
   assert.equal(calls.length, 0)
   await o.ask('events.week', { ...week, accounts: [A1] })
   assert.equal(calls.length, 1, 'the calendar itself still reads')
+})
+
+test('RSVP sends the whole participant with its roles; a repeat becomes a recurrence rule', async () => {
+  const o = await connected()
+  const ref = { id: 'e-acc1', accountId: A1, calendarId: C1 }
+  await o.ask('event.rsvp', { ref, self: { key: 'abc', email: 'sam@acme.com', organizer: false, self: true, status: 'needs-action', name: '' }, status: 'tentative' })
+  const up = calls.find((c) => c.path === '/events/update')
+  assert.deepEqual(up.body.participants, { abc: { '@type': 'Participant', email: 'sam@acme.com', roles: { attendee: true }, participationStatus: 'tentative' } })
+  assert.deepEqual(up.query, {})
+  await assert.rejects(o.ask('event.rsvp', { ref, self: { key: 'abc', email: 'x' }, status: 'maybe' }), (e) => e.code === 'invalid_params')
+  const b = createBody({ accountId: 'a', calendarId: 'c', title: 'Gym', start: '2026-12-02T07:00:00', duration: 'PT1H', allDay: false, timeZone: 'Europe/Brussels', repeat: 'weekly', free: true })
+  assert.deepEqual(b.recurrenceRules, [{ '@type': 'RecurrenceRule', frequency: 'weekly', interval: 1, byDay: [{ '@type': 'NDay', day: 'we' }] }])
+  assert.equal(b.freeBusyStatus, 'free')
+  assert.deepEqual(repeatRule('weekdays', '2026-12-02T07:00:00').byDay.map((d) => d.day), ['mo', 'tu', 'we', 'th', 'fr'])
+  assert.equal(repeatRule('', 'x'), null)
+  assert.equal(updateBody({ id: 'e', accountId: 'a', calendarId: 'c' }, { free: false }).freeBusyStatus, 'busy')
 })

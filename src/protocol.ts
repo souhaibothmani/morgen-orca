@@ -21,6 +21,8 @@ declare module 'orca' {
     'event.create': { input: EventDraft; output: { event: MEvent } }
     /** `mode` only for an occurrence of a recurring event. `reload`: the series changed, read the weeks again. */
     'event.update': { input: { ref: EventRef; patch: EventPatch; mode?: SeriesMode }; output: { event: MEvent; reload: boolean } }
+    /** Your answer to an invitation: accepted, tentative or declined. */
+    'event.rsvp': { input: { ref: EventRef; self: Participant; status: 'accepted' | 'tentative' | 'declined'; mode?: SeriesMode }; output: { event: MEvent; reload: boolean } }
     'event.delete': { input: { ref: EventRef; mode?: SeriesMode }; output: { ok: true } }
     /** Open Morgen tasks (Morgen's API lists open tasks only). Kept copy younger than 60 s answers alone. */
     'tasks.load': { input: { fresh?: boolean }; output: TaskData }
@@ -56,6 +58,8 @@ export type MCal = {
   /** Morgen's own "show this calendar" flag, used until the view hides or shows it here. */
   visibleInMorgen: boolean
   sortOrder: number
+  /** The calendar's own reminders for timed events, as offsets like -PT10M. */
+  defaultAlerts: string[]
 }
 
 export type CalData = { calendars: MCal[]; hidden: string[]; loadedAt: number }
@@ -106,6 +110,10 @@ export type MEvent = {
   moreEmails: string[]
   meet: string | null
   free: boolean
+  /** public, private or secret */
+  privacy: string
+  /** Reminder offsets like -PT10M; null = the calendar's own reminders. */
+  alerts: string[] | null
   masterEventId: string | null
   recurrenceId: string | null
   recurrenceIdTimeZone: string | null
@@ -140,7 +148,12 @@ export type EventDraft = {
   invite?: string[]
   /** Add a Google Meet / Teams room. */
   videoCall?: boolean
+  repeat?: Repeat
+  /** Shows as free (does not block time). */
+  free?: boolean
 }
+
+export type Repeat = '' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'yearly'
 
 export type EventPatch = {
   title?: string
@@ -157,6 +170,7 @@ export type EventPatch = {
   /** Participant keys to remove. */
   uninvite?: string[]
   videoCall?: boolean
+  free?: boolean
 }
 
 export type MTask = {

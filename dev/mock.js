@@ -18,10 +18,10 @@ const day = (n) => {
 }
 const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone
 const cals = [
-  { id: 'c-work', accountId: 'a1', provider: 'google', name: 'sam@acme.com', color: '#3d5af5', accountEmail: 'sam@acme.com', writable: true, isDefault: true, visibleInMorgen: true, sortOrder: 0 },
-  { id: 'c-hol', accountId: 'a1', provider: 'google', name: 'Holidays', color: '#16a765', accountEmail: 'sam@acme.com', writable: false, isDefault: false, visibleInMorgen: true, sortOrder: 1 },
-  { id: 'c-home', accountId: 'a2', provider: 'icloud', name: 'Home', color: '#f5833d', accountEmail: null, writable: true, isDefault: true, visibleInMorgen: true, sortOrder: 0 },
-  { id: 'c-side', accountId: 'a3', provider: 'google', name: 'side@gmail.com', color: '#d6409f', accountEmail: 'side@gmail.com', writable: true, isDefault: true, visibleInMorgen: true, sortOrder: 0 }
+  { id: 'c-work', accountId: 'a1', provider: 'google', name: 'sam@acme.com', color: '#3d5af5', accountEmail: 'sam@acme.com', writable: true, isDefault: true, visibleInMorgen: true, sortOrder: 0, defaultAlerts: ['-PT10M'] },
+  { id: 'c-hol', accountId: 'a1', provider: 'google', name: 'Holidays', color: '#16a765', accountEmail: 'sam@acme.com', writable: false, isDefault: false, visibleInMorgen: true, sortOrder: 1, defaultAlerts: [] },
+  { id: 'c-home', accountId: 'a2', provider: 'icloud', name: 'Home', color: '#f5833d', accountEmail: null, writable: true, isDefault: true, visibleInMorgen: true, sortOrder: 0, defaultAlerts: ['-PT10M'] },
+  { id: 'c-side', accountId: 'a3', provider: 'google', name: 'side@gmail.com', color: '#d6409f', accountEmail: 'side@gmail.com', writable: true, isDefault: true, visibleInMorgen: true, sortOrder: 0, defaultAlerts: ['-PT10M'] }
 ]
 let hidden = []
 let people = location.hash.includes('people') ? ['robin.vale@acme.com'] : []
@@ -45,6 +45,8 @@ const ev = (cal, title, d, start, duration, x = {}) => ({
   participants: [],
   meet: null,
   free: false,
+  privacy: 'public',
+  alerts: ['-PT10M'],
   masterEventId: null,
   recurrenceId: null,
   recurrenceIdTimeZone: null,
@@ -65,7 +67,12 @@ let events = [
   ev('c-work', '2027 strategy', 1, '09:15', 'PT1H45M'),
   ev('c-work', 'Lunch', 1, '12:30', 'PT30M', { free: true }),
   ev('c-side', 'Dentist', 2, '15:30', 'PT1H', { participants: [{ ...me, status: 'declined' }] }),
-  ev('c-work', 'Content review', 2, '13:00', 'PT1H')
+  ev('c-work', 'Content review', 2, '13:00', 'PT1H', {
+    description: 'We look at the drafts together and pick the three we publish first.\n\nAgenda: https://docs.example.com/agenda\n1. Drafts\n2. Calendar\n3. Owners\n\nBring your notes and the numbers from last month.\nJoin: https://meet.google.com/xyz-abcd-efg',
+    participants: [{ ...p('robin.vale@acme.com'), organizer: true }, { ...me, organizer: false, status: 'needs-action' }, p('pat.smith@acme.com', 'tentative')],
+    meet: 'https://meet.google.com/xyz-abcd-efg',
+    alerts: null
+  })
 ]
 let tasks = [
   { id: 'k1', title: 'Send the invoice to Acme', description: '', due: `${day(-2)}T23:59:59`, timeZone: null, priority: 1, progress: 'needs-action', estimatedDuration: 'PT30M', scheduled: false, updated: null, descriptionLocked: false },
@@ -106,6 +113,11 @@ const answers = {
     if (patch.invite) e.participants = [...e.participants, ...patch.invite.map((x) => p(x, 'needs-action'))]
     if (patch.uninvite) e.participants = e.participants.filter((x) => !patch.uninvite.includes(x.key))
     return { event: { ...e }, reload: !!(ref.masterEventId && mode && mode !== 'single') }
+  },
+  'event.rsvp': ({ ref, self, status }) => {
+    const e = events.find((x) => x.id === ref.id)
+    e.participants = e.participants.map((x) => (x.key === self.key ? { ...x, status } : x))
+    return { event: { ...e }, reload: false }
   },
   'event.delete': ({ ref }) => ((events = events.filter((x) => x.id !== ref.id)), { ok: true }),
   'tasks.load': () => ({ tasks: tasks.filter((t) => t.progress !== 'completed'), loadedAt: Date.now() }),

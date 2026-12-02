@@ -352,7 +352,9 @@ export function draftOf(ev) {
     location: ev.location || '',
     description: ev.description || '',
     guests: (ev.participants || []).filter((p) => !p.self && p.email).map((p) => p.email.toLowerCase()),
-    videoCall: false
+    videoCall: false,
+    free: !!ev.free,
+    repeat: ''
   }
 }
 
@@ -396,6 +398,7 @@ export function eventPatch(ev, d, viewerZone) {
   if (invite.length) patch.invite = invite
   if (uninvite.length) patch.uninvite = uninvite
   if (d.videoCall && !ev.meet) patch.videoCall = true
+  if (d.free !== undefined && d.free !== !!ev.free) patch.free = d.free
   return Object.keys(patch).length ? patch : null
 }
 
@@ -433,4 +436,20 @@ export function nameOf(email) {
 
 export function isEmail(text) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((text || '').trim())
+}
+
+/** A reminder offset as words: -PT10M -> "10m before", -P1D -> "1 day before", PT0M -> "At start". */
+export function alertLabel(offset) {
+  const ms = parseDuration((offset || '').replace(/^-/, ''))
+  if (!ms) return 'At start'
+  if (ms % DAY === 0) return `${ms / DAY} day${ms / DAY > 1 ? 's' : ''} before`
+  if (ms % HOUR === 0) return `${ms / HOUR}h before`
+  return `${Math.round(ms / MIN)}m before`
+}
+
+/** A stable colour for a person, from their address. */
+export function colorOf(email) {
+  let n = 0
+  for (const c of email || '') n = (n * 31 + c.charCodeAt(0)) >>> 0
+  return personColor(n)
 }

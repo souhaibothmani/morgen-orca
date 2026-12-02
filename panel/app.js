@@ -2,10 +2,13 @@
 // worker (`orca.plugin.request`), which is the part that calls Morgen.
 // Screens: Connect -> Calendar (1 or 3 days) / Tasks, and the event and task pages.
 import {
+  DAY,
   HOUR,
   MIN,
   addDays,
+  alertLabel,
   atLocal,
+  colorOf,
   dayKey,
   daysBetween,
   minutesInDay,
@@ -78,6 +81,11 @@ const ICONS = {
   alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/>',
   repeat: '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
   external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  bell: '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
+  eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+  user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+  more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
   key: '<path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/>'
 }
 
@@ -146,6 +154,8 @@ const S = {
   view: loadView(),
   /** null, or the event / task page: { kind, ev | task, draft } */
   page: null,
+  /** A card over the calendar: { kind: 'view', ev, anchor } or { kind: 'create', mode, draft, anchor }. */
+  pop: null,
   /** The open drop-down: 'cals', 'people' or 'add'. */
   menu: null,
   pending: 0,
@@ -464,14 +474,14 @@ function defaultCalendar() {
   return cals.find((c) => c.id === last) ?? cals.find((c) => c.isDefault && !hidden().has(c.id)) ?? cals.find((c) => c.isDefault) ?? cals[0] ?? null
 }
 
-function openNewEvent(startMs, endMs, allDay = false) {
+function openNewEvent(startMs, endMs, allDay = false, anchor) {
   const cal = defaultCalendar()
   if (!cal) {
     S.error = 'No calendar you can write to.'
     return render()
   }
   const draft = {
-    title: '',
+    title: 'Busy',
     calendarId: cal.id,
     allDay,
     date: dayKey(startMs),
@@ -482,16 +492,28 @@ function openNewEvent(startMs, endMs, allDay = false) {
     description: '',
     guests: [],
     videoCall: false,
-    guestInput: ''
+    guestInput: '',
+    free: false,
+    repeat: ''
   }
-  S.page = { kind: 'event', ev: null, draft }
+  S.pop = { kind: 'create', mode: 'event', draft, anchor }
   S.menu = null
-  S.deleteArmed = false
   render()
-  focusSoon('ev-title')
+  // Typing replaces the title at once; Enter saves. Done now, not later: keys typed right away
+  // would land before a late select() and be lost.
+  const field = document.querySelector('[data-k="quick-title"]')
+  field?.focus()
+  field?.select()
 }
 
-function openEvent(ev) {
+/** A click on an event: the card with everything about it. Its More button opens the page. */
+function openEvent(ev, anchor) {
+  S.pop = { kind: 'view', ev, anchor }
+  S.menu = null
+  render()
+}
+
+function openEventPage(ev) {
   S.page = { kind: 'event', ev, draft: { ...draftOf(ev), guestInput: '' } }
   S.menu = null
   S.deleteArmed = false
@@ -674,7 +696,7 @@ function menuPanel() {
     return h(
       'div',
       { class: 'menu', onclick: stop },
-      h('button', { class: 'menu-item', onclick: () => openNewEvent(nextHalfHour(), nextHalfHour() + 30 * MIN) }, icon('calendar'), 'New event'),
+      h('button', { class: 'menu-item', onclick: () => openNewEvent(nextHalfHour(), nextHalfHour() + 30 * MIN, false, 70) }, icon('calendar'), 'New event'),
       h('button', { class: 'menu-item', onclick: () => openNewTask() }, icon('check'), 'New task')
     )
   }
@@ -862,7 +884,7 @@ function calendarView() {
       days.map((d, i) =>
         h(
           'div',
-          { class: 'allday-cell', 'data-day': d, ondblclick: (e) => e.target === e.currentTarget && openNewEvent(keyToMs(d), keyToMs(addDays(d, 1)), true) },
+          { class: 'allday-cell', 'data-day': d, ondblclick: (e) => e.target === e.currentTarget && openNewEvent(keyToMs(d), keyToMs(addDays(d, 1)), true, e.clientY - root.getBoundingClientRect().top) },
           d === today() && overdue ? h('button', { class: 'chip overdue', onclick: () => setView({ tab: 'tasks' }) }, icon('alert'), `${overdue} overdue`) : null,
           perDay[i].allDay.map(({ ev }) => allDayChip(ev)),
           (tasksByDay.get(d) ?? []).map((t) => taskChip(t))
@@ -946,6 +968,20 @@ function dayColumn(day, timed, people, barSpace) {
     }
   })
   for (const item of placed) col.append(eventBlock(item, day))
+  // The new event being made in the card stays drawn where it will go.
+  const making = S.pop?.kind === 'create' && S.pop.mode === 'event' && !S.pop.draft.allDay ? draftSpan(S.pop.draft) : null
+  if (making && dayKey(making.startMs) === day) {
+    const a = minutesInDay(making.startMs, day)
+    const b = minutesInDay(making.endMs, day)
+    col.append(
+      h(
+        'div',
+        { class: 'ev ghost', style: { top: (a / 60) * HOUR_PX + 'px', height: Math.max(16, ((b - a) / 60) * HOUR_PX - 1) + 'px', left: '0', width: 'calc(100% - var(--bars) - 2px)', '--c': calsById().get(S.pop.draft.calendarId)?.color ?? 'var(--primary)' } },
+        h('div', { class: 'ev-title' }, h('span', null, S.pop.draft.title || 'New event')),
+        h('div', { class: 'ev-time' }, `${hhmm(making.startMs)} – ${hhmm(making.endMs)}`)
+      )
+    )
+  }
   if (day === today()) col.append(h('div', { class: 'now', style: { top: (minutesInDay(now, day) / 60) * HOUR_PX + 'px' } }))
   return col
 }
@@ -1048,7 +1084,7 @@ function startEventDrag(e, ev, item) {
     drag = null
     if (!d.moved) {
       if (renderWanted) render()
-      return openEvent(ev)
+      return openEvent(ev, d.y - root.getBoundingClientRect().top + 10)
     }
     if (d.kind === 'move') {
       if (!d.minutes && !d.dayDelta) return render()
@@ -1099,7 +1135,8 @@ function startCreateDrag(e, day) {
     ghost.remove()
     const a = moved ? Math.min(startMin, endMin) : startMin
     const b = moved ? Math.max(startMin + SNAP, endMin) : startMin + 30
-    openNewEvent(atLocal(day, a), atLocal(day, b))
+    // The card opens under the bottom of the new time.
+    openNewEvent(atLocal(day, a), atLocal(day, b), false, rect.top + (b / 60) * HOUR_PX - root.getBoundingClientRect().top)
   }
   col.addEventListener('pointermove', onMove)
   col.addEventListener('pointerup', onUp)
@@ -1137,7 +1174,7 @@ function startChipDrag(e, what) {
     drag = null
     float?.remove()
     chip.classList.remove('dragging')
-    if (!moved) return what.kind === 'event' ? openEvent(what.ev) : openTask(what.task)
+    if (!moved) return what.kind === 'event' ? openEvent(what.ev, y0 - root.getBoundingClientRect().top + 10) : openTask(what.task)
     const target = document.elementFromPoint(u.clientX, u.clientY)?.closest('[data-day]')
     const day = target?.dataset.day
     if (!day) return render()
@@ -1238,6 +1275,381 @@ function shortDuration(iso) {
   return h_ ? `${h_}h${m ? ` ${m}m` : ''}` : `${m}m`
 }
 
+/** The field that adds guests: Enter, comma or space; a pick from the list adds at once. */
+function guestField(d, key, placeholder) {
+  return h('input', {
+              key,
+              keep: true,
+              class: 'guest-input',
+              type: 'email',
+              list: 'known-people',
+              placeholder,
+              'aria-label': 'Invite by email',
+              value: d.guestInput,
+              oninput: (e) => {
+                d.guestInput = e.target.value
+                // Picking from the list fills the whole address at once.
+                if ((e.inputType === undefined || e.inputType === 'insertReplacementText') && isEmail(d.guestInput) && addGuest(d)) {
+                  e.target.value = d.guestInput
+                  render()
+                }
+              },
+              onkeydown: (e) => {
+                if ((e.key === 'Enter' || e.key === ',' || e.key === ' ') && d.guestInput.trim()) {
+                  e.preventDefault()
+                  // The field has focus, so render() leaves its text: clear it here.
+                  if (addGuest(d)) (e.target.value = d.guestInput), render()
+                } else if (e.key === 'Backspace' && !d.guestInput && d.guests.length) {
+                  d.guests = d.guests.slice(0, -1)
+                  render()
+                }
+              },
+              // A redraw now would replace the button being clicked (a free slot, Create): wait for the click.
+              onblur: (e) => {
+                if (!addGuest(d)) return
+                e.target.value = d.guestInput
+                setTimeout(render, 250)
+              }
+            })
+}
+
+// ---------- the cards over the calendar: an event at a glance, and a quick new event ----------
+
+const REPEATS = [
+  ['', 'No repeat'],
+  ['daily', 'Every day'],
+  ['weekdays', 'Every weekday'],
+  ['weekly', 'Every week'],
+  ['monthly', 'Every month'],
+  ['yearly', 'Every year']
+]
+
+const STATUS_WORD = { accepted: 'Accepted', tentative: 'Maybe', declined: 'Declined', 'needs-action': 'No answer yet' }
+
+function fullDate(ms, allDay) {
+  const key = dayKey(ms)
+  return allDay ? dayLabel(key) : `${dayLabel(key)}, ${hhmm(ms)}`
+}
+
+function avatar(p) {
+  const email = p.email || p.name || '?'
+  return h('span', { class: 'person-dot', style: { background: colorOf(email) }, title: `${p.name || email} · ${STATUS_WORD[p.status] ?? p.status}` }, initials(p.name ? p.name.replace(/\s+/g, '.') : email), h('span', { class: 'rsvp-dot ' + p.status }))
+}
+
+function closePop() {
+  S.pop = null
+  render()
+}
+
+/** Creates the event of a draft (card or page). True when it was created. */
+async function createEvent(d) {
+  const cal = calsById().get(d.calendarId)
+  addGuest(d)
+  const timing = timingOf(draftSpan(d), ZONE)
+  const answer = await run(() =>
+    request('event.create', {
+      accountId: cal.accountId,
+      calendarId: cal.id,
+      title: d.title.trim() || 'Busy',
+      start: timing.start,
+      timeZone: timing.timeZone,
+      duration: timing.duration,
+      allDay: timing.allDay,
+      description: d.description,
+      location: d.location,
+      invite: d.guests,
+      videoCall: d.videoCall,
+      repeat: d.repeat || '',
+      free: !!d.free
+    })
+  )
+  if (!answer) return false
+  try {
+    localStorage.setItem('morgen.lastCal', cal.id)
+  } catch {}
+  placeEvent(answer.event)
+  return true
+}
+
+async function rsvp(ev, status) {
+  const self = ev.participants.find((p) => p.self)
+  if (!self || self.status === status) return
+  let mode
+  if (ev.masterEventId) {
+    mode = await askSeries('Answer')
+    if (!mode) return
+  }
+  const answer = await run(() => request('event.rsvp', { ref: refOf(ev), self, status, mode }))
+  if (!answer) return
+  placeEvent(answer.event, ev.id)
+  if (S.pop?.kind === 'view' && S.pop.ev.id === ev.id) S.pop = { ...S.pop, ev: answer.event }
+  render()
+  if (answer.reload) void loadWeeks(true)
+}
+
+function viewCard() {
+  const { ev } = S.pop
+  const cal = calsById().get(ev.calendarId)
+  const span = spanOf(ev)
+  const self = ev.participants.find((p) => p.self)
+  const others = ev.participants.filter((p) => p.email || p.name)
+  const reminders = ev.alerts === null ? cal?.defaultAlerts ?? [] : ev.alerts
+  const desc = ev.description
+  const long = desc.length > 280 || desc.split('\n').length > 6
+  return [
+    h(
+      'div',
+      { class: 'pop-head' },
+      h('span', { class: 'swatch round', style: { background: cal?.color ?? '#888' } }),
+      h('span', { class: 'pop-cal' }, cal?.name ?? 'Calendar'),
+      canWrite(ev) ? null : h('span', { class: 'muted', title: 'Read-only calendar' }, icon('lock')),
+      h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: closePop }, icon('x'))
+    ),
+    h(
+      'div',
+      { class: 'pop-sec' },
+      h('div', { class: 'pop-title' + (declined(ev) ? ' struck' : '') }, ev.title || '(no title)'),
+      desc
+        ? h(
+            'div',
+            { class: 'pop-desc' + (long && !S.pop.descOpen ? ' clamped' : '') },
+            linkified(desc)
+          )
+        : null,
+      long ? h('button', { class: 'linkish small muted-link', onclick: () => ((S.pop.descOpen = !S.pop.descOpen), render()) }, S.pop.descOpen ? 'Show less' : 'Show more') : null
+    ),
+    others.length
+      ? h(
+          'div',
+          { class: 'pop-sec' },
+          h(
+            'div',
+            { class: 'pop-row' },
+            icon('users', 'lead'),
+            h('span', null, `${others.length + (ev.moreEmails?.length ?? 0)} attendee${others.length > 1 ? 's' : ''}`),
+            h('button', { class: 'linkish small', onclick: () => ((S.pop.peopleOpen = !S.pop.peopleOpen), render()) }, S.pop.peopleOpen ? 'collapse' : 'expand')
+          ),
+          S.pop.peopleOpen
+            ? h(
+                'div',
+                { class: 'pop-people' },
+                others.map((p) =>
+                  h(
+                    'div',
+                    { class: 'pop-person' },
+                    avatar(p),
+                    h('div', { class: 'person-text' }, h('div', null, (p.name || nameOf(p.email)) + (p.self ? ' (you)' : '') + (p.organizer ? ' · organizer' : '')), h('div', { class: 'muted small' }, `${p.email} · ${STATUS_WORD[p.status] ?? p.status}`))
+                  )
+                )
+              )
+            : h('div', { class: 'avatars' }, others.slice(0, 14).map(avatar), others.length > 14 ? h('span', { class: 'muted small' }, `+${others.length - 14}`) : null)
+        )
+      : null,
+    h(
+      'div',
+      { class: 'pop-sec kv' },
+      h('span', null, 'all-day'),
+      h('span', null, h('input', { type: 'checkbox', checked: span.allDay, disabled: true })),
+      h('span', null, 'starts'),
+      h('span', null, fullDate(span.startMs, span.allDay)),
+      h('span', null, 'ends'),
+      h('span', null, fullDate(span.allDay ? span.endMs - DAY : span.endMs, span.allDay)),
+      span.allDay ? null : [h('span', null, 'time zone'), h('span', null, ev.timeZone || ZONE)],
+      h('span', null, 'repeat'),
+      h('span', null, ev.masterEventId ? 'Repeats' : 'No repeat')
+    ),
+    ev.location || ev.meet
+      ? h(
+          'div',
+          { class: 'pop-sec' },
+          ev.location ? h('div', { class: 'pop-row' }, icon('pin', 'lead'), h('span', { class: 'wrap-any' }, ev.location)) : null,
+          ev.meet ? h('div', { class: 'pop-row' }, icon('video', 'lead'), h('button', { class: 'linkish', onclick: () => openLink(ev.meet) }, ev.meet.replace(/^https?:\/\//, '').slice(0, 44)), h('button', { class: 'btn small primary push', onclick: () => openLink(ev.meet) }, 'Join')) : null
+        )
+      : null,
+    h('div', { class: 'pop-sec' }, h('div', { class: 'pop-row' }, icon('bell', 'lead'), reminders.length ? reminders.map(alertLabel).join(', ') : 'No reminder')),
+    h('div', { class: 'pop-sec' }, h('div', { class: 'pop-row' }, icon('eye', 'lead'), `${ev.free ? 'Free' : 'Busy'} · ${ev.privacy === 'public' ? 'Default' : ev.privacy === 'private' ? 'Private' : 'Secret'}`)),
+    h(
+      'div',
+      { class: 'pop-foot' },
+      self && !self.organizer
+        ? [
+            h('span', { class: 'muted small' }, 'RSVP'),
+            [
+              ['declined', 'Decline', 'Declined'],
+              ['tentative', 'Maybe', 'Maybe'],
+              ['accepted', 'Accept', 'Accepted']
+            ].map(([status, label, done]) => h('button', { class: 'btn small' + (self.status === status ? ' primary' : ''), disabled: busyNow(), onclick: () => rsvp(ev, status) }, self.status === status ? done : label))
+          ]
+        : null,
+      h('div', { class: 'grow' }),
+      h('button', { class: 'btn small', 'aria-label': 'More', title: 'Open the whole event: edit, guests, find a time', onclick: () => ((S.pop = null), openEventPage(ev)) }, icon('more'), 'More')
+    )
+  ]
+}
+
+/** Text with its links clickable (they open in the browser). */
+function linkified(text) {
+  const out = []
+  let last = 0
+  for (const m of text.matchAll(/https?:\/\/[^\s)<>"]+/g)) {
+    out.push(text.slice(last, m.index))
+    const url = m[0]
+    out.push(h('button', { class: 'linkish inline', onclick: () => openLink(url) }, url))
+    last = m.index + url.length
+  }
+  out.push(text.slice(last))
+  return out
+}
+
+function createCard() {
+  const { draft: d } = S.pop
+  const set = (change, again = true) => {
+    Object.assign(d, change)
+    if (again) render()
+  }
+  const cals = (S.cals?.calendars ?? []).filter((c) => c.writable)
+  const cal = calsById().get(d.calendarId)
+  const task = S.pop.mode === 'task'
+  const save = async () => {
+    if (task) {
+      const answer = await run(() => request('task.create', { title: d.title.trim() || 'Task', ...dueOf(d.date, '', ZONE), description: d.description }))
+      if (!answer) return
+      keepTask(answer.task)
+      return closePop()
+    }
+    if (await createEvent(d)) closePop()
+  }
+  const more = () => {
+    addGuest(d)
+    S.pop = null
+    S.page = { kind: 'event', ev: null, draft: d }
+    render()
+    loadForDraft()
+  }
+  const guestsBusy = !task && !d.allDay && d.guests.length ? clashFor(d) : null
+  return [
+    h(
+      'div',
+      { class: 'pop-head' },
+      h('span', { class: 'swatch round', style: { background: task ? 'var(--muted)' : cal?.color ?? '#888' } }),
+      task
+        ? h('span', { class: 'pop-cal' }, 'Morgen tasks')
+        : h('select', { class: 'bare', 'aria-label': 'Calendar', onchange: (e) => set({ calendarId: e.target.value }) }, cals.map((c) => h('option', { value: c.id, selected: c.id === d.calendarId }, c.name))),
+      h(
+        'div',
+        { class: 'pop-tabs' },
+        h('button', { class: task ? 'on' : '', onclick: () => ((S.pop.mode = 'task'), render()) }, 'Task'),
+        h('button', { class: task ? '' : 'on', onclick: () => ((S.pop.mode = 'event'), render()) }, 'Event')
+      )
+    ),
+    h(
+      'div',
+      { class: 'pop-sec' },
+      h('input', {
+        key: 'quick-title',
+        keep: true,
+        class: 'title-field',
+        placeholder: task ? 'New task' : 'New event',
+        'aria-label': 'Title',
+        value: d.title,
+        oninput: (e) => set({ title: e.target.value }, false),
+        onkeydown: (e) => e.key === 'Enter' && !e.isComposing && save()
+      }),
+      h('textarea', { key: 'quick-notes', keep: true, class: 'bare-area', rows: '1', placeholder: 'Notes', 'aria-label': 'Notes', maxlength: '20000', value: d.description, oninput: (e) => (set({ description: e.target.value }, false), autoGrow(e.target)) })
+    ),
+    task
+      ? null
+      : h(
+          'div',
+          { class: 'pop-sec' },
+          h(
+            'div',
+            { class: 'pop-row wrap' },
+            icon('user', 'lead'),
+            d.guests.map((email) => h('span', { class: 'guest' }, h('span', { class: 'guest-name', title: email }, email), h('button', { class: 'x', 'aria-label': `Remove ${email}`, onclick: () => set({ guests: d.guests.filter((g) => g !== email) }) }, icon('x')))),
+            guestField(d, 'quick-guest', 'Add attendee'),
+            knownPeople()
+          ),
+          guestsBusy ? h('div', { class: 'clash' }, icon('alert'), guestsBusy) : null
+        ),
+    h(
+      'div',
+      { class: 'pop-sec kv' },
+      task
+        ? [h('span', null, 'due'), h('span', null, h('input', { class: 'field date', type: 'date', 'aria-label': 'Due date', value: d.date, onchange: (e) => e.target.value && set({ date: e.target.value }) }))]
+        : [
+            h('span', null, 'all-day'),
+            h('span', null, h('input', { type: 'checkbox', 'aria-label': 'All day', checked: d.allDay, onchange: (e) => set({ allDay: e.target.checked }) })),
+            h('span', null, 'starts'),
+            h(
+              'span',
+              { class: 'kv-fields' },
+              h('input', { class: 'field date', type: 'date', 'aria-label': 'Date', value: d.date, onchange: (e) => e.target.value && (set({ date: e.target.value, endDate: d.endDate < e.target.value ? e.target.value : d.endDate }), loadForDraft()) }),
+              d.allDay ? null : h('input', { class: 'field time', type: 'time', step: '300', 'aria-label': 'Start', value: d.startTime, onchange: (e) => e.target.value && keepLength(d, e.target.value) })
+            ),
+            h('span', null, 'ends'),
+            h(
+              'span',
+              { class: 'kv-fields' },
+              d.allDay
+                ? h('input', { class: 'field date', type: 'date', 'aria-label': 'End date', min: d.date, value: d.endDate, onchange: (e) => e.target.value && set({ endDate: e.target.value }) })
+                : h('input', { class: 'field time', type: 'time', step: '300', 'aria-label': 'End', value: d.endTime, onchange: (e) => e.target.value && set({ endTime: e.target.value }) })
+            ),
+            d.allDay ? null : [h('span', null, 'time zone'), h('span', { class: 'muted' }, ZONE)],
+            h('span', null, 'repeat'),
+            h('span', null, h('select', { class: 'field', 'aria-label': 'Repeat', onchange: (e) => set({ repeat: e.target.value }) }, REPEATS.map(([v, label]) => h('option', { value: v, selected: (d.repeat || '') === v }, label))))
+          ]
+    ),
+    task
+      ? null
+      : h(
+          'div',
+          { class: 'pop-sec' },
+          h('div', { class: 'pop-row' }, icon('pin', 'lead'), h('input', { key: 'quick-loc', keep: true, class: 'bare-input', placeholder: 'Location', 'aria-label': 'Location', value: d.location, oninput: (e) => set({ location: e.target.value }, false) })),
+          h('label', { class: 'pop-row check' }, icon('video', 'lead'), h('input', { type: 'checkbox', checked: d.videoCall, onchange: (e) => set({ videoCall: e.target.checked }) }), cal?.provider === 'o365' ? 'Add a Teams meeting' : 'Add a Google Meet'),
+          h('label', { class: 'pop-row' }, icon('eye', 'lead'), h('select', { class: 'bare', 'aria-label': 'Busy or free', onchange: (e) => set({ free: e.target.value === 'free' }) }, h('option', { value: 'busy', selected: !d.free }, 'Busy'), h('option', { value: 'free', selected: !!d.free }, 'Free')))
+        ),
+    h(
+      'div',
+      { class: 'pop-foot' },
+      task ? null : h('button', { class: 'linkish small', onclick: more }, 'Find a time and more'),
+      h('div', { class: 'grow' }),
+      h('button', { class: 'btn small', onclick: closePop }, 'Cancel'),
+      h('button', { class: 'btn small primary', disabled: busyNow(), onclick: save }, 'Save')
+    )
+  ]
+}
+
+/** Who is busy at the draft's time, in words; null when everyone is free (or not known yet). */
+function clashFor(d) {
+  const span = draftSpan(d)
+  const busy = d.guests.filter((email) => busyOf(email, [d.date]).blocks.some((b) => b.startMs < span.endMs && b.endMs > span.startMs))
+  if (!busy.length) return null
+  return `${busy.map(nameOf).join(', ')} ${busy.length > 1 ? 'are' : 'is'} busy then`
+}
+
+function popLayer() {
+  if (!S.pop) return null
+  return h(
+    'div',
+    { class: 'pop-layer', onpointerdown: (e) => e.target === e.currentTarget && closePop() },
+    h('div', { class: 'pop-card', onclick: (e) => e.stopPropagation() }, S.pop.kind === 'view' ? viewCard() : createCard())
+  )
+}
+
+/** Puts the card under the place clicked, or above it when there is no room, inside the panel. */
+function placePop() {
+  const card = root.querySelector('.pop-card')
+  if (!card || !S.pop) return
+  const room = root.clientHeight
+  card.style.maxHeight = room - 16 + 'px'
+  const height = Math.min(card.scrollHeight, room - 16)
+  const y = S.pop.anchor ?? 80
+  let top = y + 14
+  if (top + height > room - 8) top = y - height - 14
+  card.style.top = Math.max(8, Math.min(top, room - height - 8)) + 'px'
+}
+
 // ---------- the event page ----------
 
 function eventPage() {
@@ -1259,28 +1671,8 @@ function eventPage() {
     }
     addGuest(d)
     if (!ev) {
-      const timing = timingOf(span, ZONE)
-      const answer = await run(() =>
-        request('event.create', {
-          accountId: cal.accountId,
-          calendarId: cal.id,
-          title: d.title,
-          start: timing.start,
-          timeZone: timing.timeZone,
-          duration: timing.duration,
-          allDay: timing.allDay,
-          description: d.description,
-          location: d.location,
-          invite: d.guests,
-          videoCall: d.videoCall
-        })
-      )
-      if (!answer) return
-      try {
-        localStorage.setItem('morgen.lastCal', cal.id)
-      } catch {}
-      placeEvent(answer.event)
-      return closePage()
+      if (await createEvent(d)) closePage()
+      return
     }
     const patch = eventPatch(ev, d, ZONE)
     if (!patch) return closePage()
@@ -1404,39 +1796,7 @@ function eventPage() {
         ),
         readOnly
           ? null
-          : h('input', {
-              key: 'guest',
-              keep: true,
-              class: 'guest-input',
-              type: 'email',
-              list: 'known-people',
-              placeholder: d.guests.length ? 'Add another' : 'Invite people by email',
-              'aria-label': 'Invite by email',
-              value: d.guestInput,
-              oninput: (e) => {
-                d.guestInput = e.target.value
-                // Picking from the list fills the whole address at once.
-                if ((e.inputType === undefined || e.inputType === 'insertReplacementText') && isEmail(d.guestInput) && addGuest(d)) {
-                  e.target.value = d.guestInput
-                  render()
-                }
-              },
-              onkeydown: (e) => {
-                if ((e.key === 'Enter' || e.key === ',' || e.key === ' ') && d.guestInput.trim()) {
-                  e.preventDefault()
-                  // The field has focus, so render() leaves its text: clear it here.
-                  if (addGuest(d)) (e.target.value = d.guestInput), render()
-                } else if (e.key === 'Backspace' && !d.guestInput && d.guests.length) {
-                  set({ guests: d.guests.slice(0, -1) })
-                }
-              },
-              // A redraw now would replace the button being clicked (a free slot, Create): wait for the click.
-              onblur: (e) => {
-                if (!addGuest(d)) return
-                e.target.value = d.guestInput
-                setTimeout(render, 250)
-              }
-            }),
+          : guestField(d, 'guest', d.guests.length ? 'Add another' : 'Invite people by email'),
         knownPeople()
       ),
       ev?.moreEmails?.length ? h('div', { class: 'muted small' }, `and ${ev.moreEmails.length} more people (not shown, kept as they are)`) : null,
@@ -1457,6 +1817,15 @@ function eventPage() {
             h('input', { type: 'checkbox', checked: d.videoCall, disabled: readOnly, onchange: (e) => set({ videoCall: e.target.checked }) }),
             cal?.provider === 'o365' ? 'Add a Teams meeting' : 'Add a Google Meet'
           ),
+      h(
+        'div',
+        { class: 'line' },
+        icon('eye', 'lead'),
+        h('select', { class: 'field', 'aria-label': 'Busy or free', disabled: readOnly, onchange: (e) => set({ free: e.target.value === 'free' }) }, h('option', { value: 'busy', selected: !d.free }, 'Busy'), h('option', { value: 'free', selected: !!d.free }, 'Free')),
+        ev
+          ? null
+          : h('select', { class: 'field', 'aria-label': 'Repeat', onchange: (e) => set({ repeat: e.target.value }) }, REPEATS.map(([v, label]) => h('option', { value: v, selected: (d.repeat || '') === v }, label)))
+      ),
       h('textarea', {
         key: 'ev-desc',
         keep: true,
@@ -1783,11 +2152,11 @@ function render() {
   const key = active && active.dataset ? active.dataset.k : undefined
   const sel = key && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null
   const bodyScroll = root.querySelector('[data-k="body"]')?.scrollTop ?? 0
-  const where = S.page ? S.page.kind + (S.page.ev?.id ?? S.page.task?.id ?? 'new') : S.auth?.connected ? 'main-' + S.view.tab : 'connect'
+  const where = (S.pop && !S.page ? S.pop.kind + (S.pop.ev?.id ?? '') + '|' : '') + (S.page ? S.page.kind + (S.page.ev?.id ?? S.page.task?.id ?? 'new') : S.auth?.connected ? 'main-' + S.view.tab : 'connect')
   const same = where === lastScreen
   const kept = new Map()
   if (same) for (const el of root.querySelectorAll('[data-keep]')) kept.set(el.dataset.k, el)
-  const next = h('div', { class: 'frame' }, screen(), askBox())
+  const next = h('div', { class: 'frame' }, screen(), S.page ? null : popLayer(), askBox())
   for (const fresh of next.querySelectorAll('[data-keep]')) {
     const old = kept.get(fresh.dataset.k)
     if (!old || old.tagName !== fresh.tagName) continue
@@ -1809,6 +2178,7 @@ function render() {
     }
     grid.scrollTop = S.gridTop
   }
+  placePop()
   lastScreen = where
   if (key && document.activeElement !== active) {
     const again = root.querySelector(`[data-k="${CSS.escape(key)}"]`)
@@ -1834,6 +2204,7 @@ document.addEventListener('click', () => {
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return
   if (S.ask) return S.ask.resolve(null)
+  if (S.pop && !S.page) return closePop()
   if (S.menu) {
     S.menu = null
     return render()
