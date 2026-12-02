@@ -92,8 +92,10 @@ ok(await page.isVisible('text=Cannot see ghost@other.com'), 'a hidden calendar s
 await page.click('[aria-label="Remove ghost@other.com"]')
 await page.keyboard.press('Escape')
 await page.waitForTimeout(100)
-ok((await page.locator('.busy-bar').count()) >= 2, 'busy bars drawn')
-await snap('06-busy-bars')
+ok((await page.locator('.ev.other').count()) >= 2, "Robin's events drawn as boxes")
+ok((await page.locator('.ev.other:has-text("Client call")').count()) === 1, 'with their title')
+ok((await page.locator('.chip.other:has-text("Out of office")').count()) === 1, 'a whole-day block goes to the all-day row')
+await snap('06-people-boxes')
 
 // ---------- create by drag ----------
 await clearCalls()
@@ -180,6 +182,8 @@ ok(created?.title === 'Plan with Robin' && created.invite.length === 2 && create
 ok((await page.locator('.ev:has-text("Plan with Robin")').count()) === 1, 'new event in the grid')
 
 // ---------- move by drag ----------
+// Saves go to Morgen behind the screen: let them land before measuring boxes.
+await page.waitForFunction(() => !document.querySelector('.icon-btn.spin'))
 await clearCalls()
 await page.evaluate(() => (document.querySelector('[data-k="grid"]').scrollTop = 7 * 48))
 await page.waitForTimeout(50)
@@ -246,6 +250,34 @@ await page.click('text=All events')
 await page.waitForTimeout(200)
 const upd4 = (await calls('event.update'))[0]
 ok(upd4 && upd4.patch.title === 'Weekly engineering sync (moved)' && upd4.patch.uninvite?.length === 1 && !upd4.patch.start && upd4.mode === 'all', 'edit sends title + uninvite only, for all')
+
+// Delete from the card: gone at once, deleted in Morgen behind.
+await clearCalls()
+await page.evaluate(() => (document.querySelector('[data-k="grid"]').scrollTop = 15 * 48))
+await page.waitForTimeout(80)
+await page.click('.ev:has-text("Call with the") .ev-title')
+await page.waitForSelector('.pop-card')
+await page.click('.pop-card [aria-label="Delete event"]')
+ok(await page.isVisible('.pop-card >> text=Delete?'), 'delete asks once more')
+await page.click('.pop-card [aria-label="Delete event"]')
+ok((await page.locator('.ev:has-text("Call with the")').count()) === 0, 'deleted at once')
+await page.waitForTimeout(150)
+ok((await calls('event.delete')).length === 1, 'and in Morgen')
+
+// Morgen refuses a new event: it leaves the grid, the card comes back with what was typed.
+await page.evaluate(() => (window.__failNext = 'event.create'))
+const c2 = await box('.grid .col')
+const g2 = await box('[data-k="grid"]')
+const st2 = await page.evaluate(() => document.querySelector('[data-k="grid"]').scrollTop)
+await page.mouse.click(c2.x + 20, g2.y + 20 * 48 - st2 + 2)
+await page.waitForSelector('.pop-card')
+await page.keyboard.type('Will fail')
+await page.keyboard.press('Enter')
+await page.waitForSelector('text=not saved in Morgen')
+ok((await page.locator('.ev:has-text("Will fail")').count()) <= 1 && (await page.inputValue('[aria-label="Title"]')) === 'Will fail', 'refused: the card is back with the title')
+ok((await page.locator('.ev:not(.ghost):has-text("Will fail")').count()) === 0, 'refused: not left in the grid')
+await snap('09c-refused')
+await page.keyboard.press('Escape')
 
 // RSVP on an invitation (two days ahead)
 await clearCalls()

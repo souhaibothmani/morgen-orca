@@ -453,3 +453,18 @@ export function colorOf(email) {
   for (const c of email || '') n = (n * 31 + c.charCodeAt(0)) >>> 0
   return personColor(n)
 }
+
+/**
+ * What an event looks like once `patch` (the shape eventPatch makes) lands, so the panel can show
+ * it before Morgen answers. Morgen's answer then replaces it.
+ */
+export function applyPatch(ev, patch) {
+  const next = { ...ev }
+  for (const k of ['title', 'description', 'location', 'start', 'duration', 'allDay', 'free']) if (patch[k] !== undefined) next[k] = patch[k]
+  if (patch.timeZone !== undefined) next.timeZone = patch.timeZone
+  let people = [...(ev.participants || [])]
+  if (patch.uninvite) people = people.filter((p) => !patch.uninvite.includes(p.key))
+  for (const email of patch.invite || []) people.push({ key: email, email, name: '', status: 'needs-action', organizer: false, self: false })
+  next.participants = people
+  return next
+}

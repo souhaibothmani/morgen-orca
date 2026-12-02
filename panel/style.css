@@ -1532,3 +1532,52 @@ select.bare {
 .pop-card .title-field {
   padding: 0;
 }
+
+/* Someone else's events (availability): dashed, in their colour, read-only. */
+.ev.other {
+  background: color-mix(in srgb, var(--c) 12%, var(--bg));
+  border: 1.5px dashed var(--c);
+  border-left-width: 1.5px;
+  cursor: default;
+  z-index: 1;
+}
+
+.ev.other:hover {
+  background: color-mix(in srgb, var(--c) 20%, var(--bg));
+}
+
+.chip.other {
+  background: color-mix(in srgb, var(--c) 10%, var(--bg));
+  border: 1.5px dashed var(--c);
+  cursor: default;
+}
+
+.who {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 14px;
+  padding: 0 2px;
+  border-radius: 4px;
+  font-size: 8.5px;
+  font-weight: 700;
+  color: #fff;
+}
+
+/* An event on its way to Morgen: shown at once, not movable until Morgen gives it an id. */
+.ev.saving,
+.task-row.saving,
+.chip.saving {
+  opacity: 0.7;
+  pointer-events: none;
+  background-image: repeating-linear-gradient(135deg, transparent 0 8px, color-mix(in srgb, var(--c) 18%, transparent) 8px 12px);
+}
+
+.pop-head .icon-btn.close {
+  margin-left: 0;
+}
+
+.pop-head .icon-btn:first-of-type {
+  margin-left: auto;
+}

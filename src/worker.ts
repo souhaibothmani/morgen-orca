@@ -27,6 +27,7 @@ const CALS_KEY = 'morgen.cals'
 const HIDDEN_KEY = 'morgen.hidden'
 const PEOPLE_KEY = 'morgen.people'
 const WEEKS_KEY = 'morgen.weeks'
+const TASKS_KEY = 'morgen.tasks'
 /** A week of events younger than this answers alone. */
 export const WEEK_MS = 5 * 60_000
 /** The task list younger than this answers alone. */
@@ -494,6 +495,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       try {
         const c = (await orca.storage.get(CALS_KEY)) as CalData | null
         if (!cals && c && Array.isArray(c.calendars)) cals = c
+        const t = (await orca.storage.get(TASKS_KEY)) as TaskData | null
+        if (!tasks && t && Array.isArray(t.tasks)) tasks = t
         const w = await orca.storage.get(WEEKS_KEY)
         if (Array.isArray(w)) for (const e of w) if (isEntry(e) && !weeks.has(`${e.week}|${e.accountId}`)) weeks.set(`${e.week}|${e.accountId}`, e)
       } catch (e) {
@@ -507,6 +510,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   function persistWeeks(): void {
     const keep = [...weeks.values()].sort((a, b) => b.loadedAt - a.loadedAt).slice(0, KEEP_WEEKS)
     writing = writing.then(() => orca.storage.set(WEEKS_KEY, keep as never)).catch((e) => orca.log(`weeks not kept: ${(e as Error).message}`))
+  }
+  function persistTasks(): void {
+    writing = writing.then(() => (tasks ? orca.storage.set(TASKS_KEY, tasks as never) : orca.storage.delete(TASKS_KEY))).catch((e) => orca.log(`tasks not kept: ${(e as Error).message}`))
   }
   function persistCals(): void {
     writing = writing.then(() => (cals ? orca.storage.set(CALS_KEY, cals as never) : orca.storage.delete(CALS_KEY))).catch((e) => orca.log(`calendars not kept: ${(e as Error).message}`))
@@ -541,6 +547,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     taskJournal.length = 0
     persistCals()
     persistWeeks()
+    persistTasks()
     await writing
   }
 
@@ -603,6 +610,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     persistWeeks()
   }
 
+  /** One background read per week and account at a time (fetchWeek shares one in flight). */
+  function refreshBehind(ask: WeekAsk, accountId: string): void {
+    const started = epoch
+    fetchWeek(ask, accountId)
+      .then(() => epoch === started && orca.panels.post('weeks.updated', { week: ask.week }))
+      .catch((e: Fail) => orca.log(`background week ${ask.week} failed: ${e.message}`))
+  }
+
   /** After a change: the event leaves every kept week of its account, and joins the weeks it falls in. */
   function placeEvent(event: MEvent, removeId?: string): void {
     const [from, to] = roughSpan(event)
@@ -642,6 +657,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     taskJournal.push({ seq: taskSeq, id, task: open ? task : null })
     if (taskJournal.length > 200) taskJournal.splice(0, taskJournal.length - 200)
     if (tasks) tasks = { ...tasks, tasks: [...tasks.tasks.filter((t) => t.id !== id), ...(open && task ? [task] : [])] }
+    persistTasks()
   }
 
   // ---------- handlers ----------
@@ -701,7 +717,12 @@ export default function activate(orca: OrcaWorkerApi): void {
         const kept = weeks.get(`${ask.week}|${accountId}`)
         const sameSpan = kept && kept.from === ask.from && kept.to === ask.to
         const young = sameSpan && Date.now() - kept.loadedAt < WEEK_MS
-        if (sameSpan && !ask.fresh && (young || lowBudget())) return kept
+        // The kept copy answers at once, so the panel never waits on Morgen to show a week;
+        // an old one is read again behind it and the panels hear when it lands.
+        if (sameSpan && !ask.fresh) {
+          if (!young && !lowBudget()) refreshBehind(ask, accountId)
+          return kept
+        }
         try {
           return await fetchWeek(ask, accountId)
         } catch (error) {
@@ -777,10 +798,28 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true as const }
   })
 
+  let tasksLoading: Promise<TaskData> | null = null
+  function readTasks(): Promise<TaskData> {
+    tasksLoading ??= loadTasksNow().finally(() => (tasksLoading = null))
+    return tasksLoading
+  }
+
   orca.panels.handle('tasks.load', async ({ fresh }) => {
     await hydrate()
-    if (tasks && !fresh && Date.now() - tasks.loadedAt < TASKS_MS) return tasks
-    if (tasks && !fresh && lowBudget()) return tasks
+    if (tasks && !fresh) {
+      // At once from the copy; an old one is read again behind it.
+      if (Date.now() - tasks.loadedAt >= TASKS_MS && !lowBudget() && !tasksLoading) {
+        const started = epoch
+        readTasks()
+          .then((t) => epoch === started && orca.panels.post('tasks.updated', { loadedAt: t.loadedAt }))
+          .catch((e: Fail) => orca.log(`background tasks failed: ${e.message}`))
+      }
+      return tasks
+    }
+    return readTasks()
+  })
+
+  async function loadTasksNow(): Promise<TaskData> {
     const started = epoch
     const since = taskSeq
     const raw = await morgen<{ data: { tasks: RawTask[] } }>('GET', '/tasks/list', { query: { limit: String(MAX_TASKS) } })
@@ -788,9 +827,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     // A tick or edit made while the list was on its way wins over what Morgen said before it.
     for (const c of taskJournal) if (c.seq > since) list = [...list.filter((t) => t.id !== c.id), ...(c.task ? [c.task] : [])]
     const loaded: TaskData = { tasks: list, loadedAt: Date.now(), capped: raw.data.tasks.length >= MAX_TASKS }
-    if (epoch === started) tasks = loaded
+    if (epoch === started) {
+      tasks = loaded
+      persistTasks()
+    }
     return loaded
-  })
+  }
 
   orca.panels.handle('task.create', async (draft: TaskDraft) => {
     const title = draft.title.trim()

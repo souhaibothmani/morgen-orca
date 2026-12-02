@@ -471,3 +471,31 @@ test('RSVP sends the whole participant with its roles; a repeat becomes a recurr
   assert.equal(repeatRule('', 'x'), null)
   assert.equal(updateBody({ id: 'e', accountId: 'a', calendarId: 'c' }, { free: false }).freeBusyStatus, 'busy')
 })
+
+test('an old week answers from the copy at once and is read again behind it', async () => {
+  const o = await connected()
+  await o.ask('events.week', { ...week, accounts: [A1] })
+  const realNow = Date.now
+  Date.now = () => realNow() + 6 * 60_000
+  try {
+    calls.length = 0
+    const posts = o.posts.length
+    const data = await o.ask('events.week', { ...week, accounts: [A1] })
+    assert.equal(data.events.length, 1, 'the copy')
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(calls.filter((c) => c.path === '/events/list').length, 1, 'read behind')
+    assert.deepEqual(o.posts.slice(posts).map((p) => p.event), ['weeks.updated'])
+  } finally {
+    Date.now = realNow
+  }
+})
+
+test('tasks are kept across starts and answer at once', async () => {
+  const first = await connected()
+  await first.ask('tasks.load')
+  const again = fakeOrca({ storage: first.storage, secrets: first.secrets })
+  calls.length = 0
+  const data = await again.ask('tasks.load')
+  assert.equal(data.tasks.length, 1)
+  assert.equal(calls.filter((c) => c.path === '/tasks/list').length, 0, 'no wait on Morgen')
+})

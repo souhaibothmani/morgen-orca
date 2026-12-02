@@ -15,7 +15,8 @@ declare module 'orca' {
     'cals.hide': { input: { hidden: string[] }; output: { hidden: string[] } }
     /**
      * The events of one week (Monday `week`, from `from` to `to`, UTC ISO) for the given accounts.
-     * One Morgen call per account; a copy younger than 5 min answers alone, unless `fresh`.
+     * A kept copy answers at once (`fresh` waits for Morgen); one older than 5 min is read again
+     * in the background, and `weeks.updated` says when. One Morgen call per account.
      */
     'events.week': { input: WeekAsk; output: WeekData }
     'event.create': { input: EventDraft; output: { event: MEvent } }
@@ -24,7 +25,8 @@ declare module 'orca' {
     /** Your answer to an invitation: accepted, tentative or declined. */
     'event.rsvp': { input: { ref: EventRef; self: Participant; status: 'accepted' | 'tentative' | 'declined'; mode?: SeriesMode }; output: { event: MEvent; reload: boolean } }
     'event.delete': { input: { ref: EventRef; mode?: SeriesMode }; output: { ok: true } }
-    /** Open Morgen tasks (Morgen's API lists open tasks only). Kept copy younger than 60 s answers alone. */
+    /** Open Morgen tasks (Morgen's API lists open tasks only). The kept copy answers at once; one
+     *  older than 60 s is read again in the background, announced with `tasks.updated`. */
     'tasks.load': { input: { fresh?: boolean }; output: TaskData }
     'task.create': { input: TaskDraft; output: { task: MTask } }
     'task.update': { input: { id: string; patch: TaskPatch }; output: { task: MTask } }
@@ -39,6 +41,10 @@ declare module 'orca' {
   }
   interface PluginPanelEvents {
     'auth.changed': AuthStatus
+    /** A week was read again from Morgen in the background: panels ask the worker for its copy. */
+    'weeks.updated': { week: string }
+    /** The same for the task list. */
+    'tasks.updated': { loadedAt: number }
   }
 }
 

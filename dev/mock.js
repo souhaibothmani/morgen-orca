@@ -85,7 +85,9 @@ let connected = !location.hash.includes('connect')
 const robinBusy = [
   { start: `${day(0)}T09:00:00`, timeZone: ZONE, duration: 'PT1H', allDay: false, free: false, title: 'Client call' },
   { start: `${day(0)}T13:00:00`, timeZone: ZONE, duration: 'PT2H', allDay: false, free: false, title: '' },
-  { start: `${day(1)}T10:00:00`, timeZone: ZONE, duration: 'PT1H30M', allDay: false, free: false, title: 'Workshop' }
+  { start: `${day(1)}T10:00:00`, timeZone: ZONE, duration: 'PT1H30M', allDay: false, free: false, title: 'Workshop' },
+  { start: `${day(2)}T00:00:00`, timeZone: null, duration: 'P1D', allDay: true, free: false, title: 'Out of office' },
+  { start: `${day(-1)}T00:00:00`, timeZone: null, duration: 'P5D', allDay: true, free: true, title: 'Office week' }
 ]
 window.__calls = []
 const answers = {
@@ -147,6 +149,11 @@ window.orca = {
       const asked = new TextEncoder().encode(JSON.stringify({ name, input })).length
       if (asked > 66_560) throw Object.assign(new Error('message too large'), { code: 'too_large' })
       await new Promise((r) => setTimeout(r, 20))
+      // dev/check.mjs sets this to see a refused save put things back.
+      if (window.__failNext === name) {
+        window.__failNext = null
+        throw Object.assign(new Error('Morgen answered 500: down'), { code: 'action_failed' })
+      }
       const answer = structuredClone(await answers[name](input ?? {}))
       if (new TextEncoder().encode(JSON.stringify(answer ?? null)).length > 1_048_576) throw Object.assign(new Error('answer too large'), { code: 'too_large' })
       return answer

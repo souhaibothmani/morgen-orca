@@ -6,6 +6,7 @@ import {
   MIN,
   addDays,
   alertLabel,
+  applyPatch,
   atLocal,
   colorOf,
   dayKey,
@@ -55,8 +56,6 @@ const API_PAGE = 'https://platform.morgen.so/developers-api'
 /** The availability timeline in the event page runs over these hours. */
 const LINE_FROM = 7
 const LINE_TO = 21
-/** Width of one person's busy bar at the right of a day column. */
-const BAR_PX = 5
 
 // ---------- icons (lucide paths, drawn inline: the frame has no network) ----------
 
@@ -158,6 +157,8 @@ const S = {
   /** The open drop-down: 'cals', 'people' or 'add'. */
   menu: null,
   pending: 0,
+  /** Changes on their way to Morgen. */
+  syncing: 0,
   error: null,
   /** A question with buttons over everything (repeating events). */
   ask: null,
@@ -298,7 +299,7 @@ function busyOf(email, days) {
       // All-day blocks that are busy (a day off) count; free ones (an office week) do not.
       if (b.free) continue
       const s = spanOf({ start: b.start, timeZone: b.timeZone, duration: b.duration, allDay: b.allDay })
-      out.push({ startMs: s.startMs, endMs: s.endMs, title: b.title })
+      out.push({ startMs: s.startMs, endMs: s.endMs, title: b.title, allDay: b.allDay || s.endMs - s.startMs >= 24 * HOUR })
     }
   }
   return { blocks: out, error, loaded: days.every((d) => S.busy[`${email}|${weekOf(d)}`]) }
@@ -314,6 +315,50 @@ function myBusy(days, skipId) {
     .filter((ev) => !ev.participants.some((p) => p.self && p.status === 'declined'))
     .map((ev) => ({ ...spanOf(ev), title: ev.title }))
     .filter((s) => s.startMs < to && s.endMs > from)
+}
+
+// ---------- saving: on screen at once, to Morgen behind ----------
+
+/**
+ * A change shows at once and goes to Morgen in the background, so nothing waits on the sync.
+ * `ok` takes Morgen's answer; if Morgen refuses, `undo` puts things back and the bar says why.
+ */
+async function saveLater(label, send, ok, undo) {
+  S.syncing += 1
+  render()
+  try {
+    ok(await send())
+  } catch (e) {
+    undo?.()
+    if (e && e.code === 'not_permitted' && /key|Connect|Not connected/i.test(e.message || '')) S.auth = { connected: false, storedIn: null }
+    S.error = `${label}: not saved in Morgen. ${(e && e.message) || e}`
+  } finally {
+    S.syncing -= 1
+    render()
+  }
+}
+
+let tmpSeq = 0
+const isTmp = (id) => typeof id === 'string' && id.startsWith('tmp-')
+
+/** Deletes an event (card or page): gone at once, deleted in Morgen behind. */
+async function deleteEvent(ev) {
+  let mode
+  if (ev.masterEventId) {
+    mode = await askSeries('Delete')
+    if (!mode) return
+  }
+  dropEvent(ev.id)
+  S.pop = null
+  S.page = null
+  S.deleteArmed = false
+  render()
+  void saveLater(
+    `Delete "${ev.title || 'event'}"`,
+    () => request('event.delete', { ref: refOf(ev), mode }),
+    () => mode && mode !== 'single' && void loadWeeks(true),
+    () => placeEvent(ev)
+  )
 }
 
 // ---------- changing events ----------
@@ -373,14 +418,15 @@ async function moveEvent(ev, shift) {
   }
   placeEvent({ ...ev, ...timing })
   render()
-  const answer = await run(() => request('event.update', { ref: refOf(ev), patch: timing, mode }))
-  if (!answer) {
-    placeEvent(ev)
-    return render()
-  }
-  placeEvent(answer.event, ev.id)
-  if (answer.reload) await loadWeeks(true)
-  render()
+  void saveLater(
+    `Move "${ev.title || 'event'}"`,
+    () => request('event.update', { ref: refOf(ev), patch: timing, mode }),
+    (answer) => {
+      placeEvent(answer.event, ev.id)
+      if (answer.reload) void loadWeeks(true)
+    },
+    () => placeEvent(ev)
+  )
 }
 
 // ---------- changing tasks ----------
@@ -426,17 +472,33 @@ async function moveTaskTo(task, day) {
   render()
 }
 
+/** A new task, shown at once (marked saving) and created in Morgen behind. */
+function createTask(input) {
+  const tmp = { id: `tmp-${++tmpSeq}`, title: input.title, description: input.description || '', descriptionLocked: false, due: input.due ?? null, timeZone: input.timeZone ?? null, priority: input.priority || 0, progress: 'needs-action', estimatedDuration: input.estimatedDuration || null, scheduled: false, updated: new Date().toISOString() }
+  keepTask(tmp)
+  void saveLater(
+    `New task "${input.title}"`,
+    () => request('task.create', input),
+    (answer) => {
+      S.tasks = (S.tasks ?? []).filter((t) => t.id !== tmp.id)
+      keepTask(answer.task)
+    },
+    () => {
+      edits += 1
+      S.tasks = (S.tasks ?? []).filter((t) => t.id !== tmp.id)
+    }
+  )
+}
+
 async function addTask() {
   const title = S.newTask.trim()
   if (!title || S.adding) return
   S.adding = true
   try {
-    const answer = await run(() => request('task.create', { title, ...dueOf(S.newTaskDay, '', ZONE) }))
-    if (!answer) return
+    createTask({ title, ...dueOf(S.newTaskDay, '', ZONE) })
     if (S.newTask.trim() === title) S.newTask = ''
     const field = document.querySelector('[data-k="new-task"]')
     if (field) field.value = S.newTask
-    keepTask(answer.task)
   } finally {
     S.adding = false
     render()
@@ -667,7 +729,7 @@ function header() {
       h('button', { class: 'icon-btn' + (S.menu === 'cals' ? ' on' : ''), 'aria-label': 'Calendars', title: 'Calendars shown', onclick: (e) => toggleMenu(e, 'cals') }, icon('layers')),
       h(
         'button',
-        { class: 'icon-btn' + (busyNow() ? ' spin' : ''), 'aria-label': 'Refresh', title: 'Read Morgen again', onclick: () => refresh() },
+        { class: 'icon-btn' + (busyNow() || S.syncing ? ' spin' : ''), 'aria-label': 'Refresh', title: S.syncing ? 'Saving to Morgen…' : 'Read Morgen again', onclick: () => refresh() },
         icon('refresh')
       ),
       h('button', { class: 'icon-btn accent' + (S.menu === 'add' ? ' on' : ''), 'aria-label': 'New', title: 'New event or task', onclick: (e) => toggleMenu(e, 'add') }, icon('plus'))
@@ -771,7 +833,7 @@ function menuPanel() {
       'div',
       { class: 'menu wide', onclick: stop },
       h('div', { class: 'menu-title' }, 'Availability'),
-      h('p', { class: 'muted small' }, 'When someone is busy, a bar in their colour shows at the right of each day. Hover it for the time.'),
+      h('p', { class: 'muted small' }, 'Their events show among yours as dashed boxes in their colour, with title and time (private ones say Busy).'),
       h(
         'div',
         { class: 'inline' },
@@ -858,7 +920,23 @@ function calendarView() {
   const overdue = (S.tasks ?? []).filter((t) => !isDone(t) && taskDay(t) && taskDay(t) < today()).length
   const loading = !weeksFor(S.view.start, S.view.days).every((w) => S.weeks[w])
   const people = S.people.map((email, i) => ({ email, color: personColor(i), ...busyOf(email, days) }))
-  const barSpace = people.length * BAR_PX + (people.length ? 2 : 0)
+  // Their events sit among yours, as Morgen draws them: dashed boxes in their colour.
+  const othersOn = (d) => {
+    const from = keyToMs(d)
+    const to = keyToMs(addDays(d, 1))
+    const timed = []
+    const allDay = []
+    for (const p of people)
+      for (const b of p.blocks) {
+        if (!(b.startMs < to && b.endMs > from)) continue
+        const ev = { id: `other|${p.email}|${b.startMs}|${b.endMs}`, title: b.title, person: p }
+        if (b.allDay) allDay.push({ ev, b })
+        else timed.push({ ev, other: true, span: { startMs: b.startMs, endMs: b.endMs }, from: Math.max(b.startMs, from), to: Math.min(b.endMs, to) })
+      }
+    return { timed, allDay }
+  }
+  const others = days.map(othersOn)
+  const barSpace = 0
 
   return h(
     'div',
@@ -886,6 +964,7 @@ function calendarView() {
           { class: 'allday-cell', 'data-day': d, ondblclick: (e) => e.target === e.currentTarget && openNewEvent(keyToMs(d), keyToMs(addDays(d, 1)), true, e.clientY - root.getBoundingClientRect().top) },
           d === today() && overdue ? h('button', { class: 'chip overdue', onclick: () => setView({ tab: 'tasks' }) }, icon('alert'), `${overdue} overdue`) : null,
           perDay[i].allDay.map(({ ev }) => allDayChip(ev)),
+          others[i].allDay.map(({ ev }) => otherChip(ev)),
           (tasksByDay.get(d) ?? []).map((t) => taskChip(t))
         )
       )
@@ -901,7 +980,7 @@ function calendarView() {
         'div',
         { class: 'grid', style: { height: 24 * HOUR_PX + 'px' } },
         h('div', { class: 'hours' }, Array.from({ length: 24 }, (_, hr) => h('div', { class: 'hour', style: { top: hr * HOUR_PX + 'px' } }, hr ? `${String(hr).padStart(2, '0')}:00` : ''))),
-        days.map((d, i) => dayColumn(d, perDay[i].timed, people, barSpace))
+        days.map((d, i) => dayColumn(d, [...perDay[i].timed, ...others[i].timed], barSpace))
       )
     ),
     loading && !busyNow() ? null : null
@@ -913,7 +992,7 @@ function allDayChip(ev) {
   return h(
     'div',
     {
-      class: 'chip event' + (declined(ev) ? ' declined' : ''),
+      class: 'chip event' + (isTmp(ev.id) ? ' saving' : '') + (declined(ev) ? ' declined' : ''),
       style: { '--c': color },
       title: ev.title,
       onpointerdown: (e) => startChipDrag(e, { kind: 'event', ev })
@@ -927,7 +1006,7 @@ function taskChip(t) {
   return h(
     'div',
     {
-      class: 'chip task' + (done ? ' done' : ''),
+      class: 'chip task' + (done ? ' done' : '') + (isTmp(t.id) ? ' saving' : ''),
       title: t.title,
       onpointerdown: (e) => startChipDrag(e, { kind: 'task', task: t })
     },
@@ -936,7 +1015,7 @@ function taskChip(t) {
   )
 }
 
-function dayColumn(day, timed, people, barSpace) {
+function dayColumn(day, timed, barSpace) {
   const placed = layout(timed)
   const now = Date.now()
   const col = h('div', {
@@ -945,28 +1024,7 @@ function dayColumn(day, timed, people, barSpace) {
     style: { '--bars': barSpace + 'px' },
     onpointerdown: (e) => e.target === e.currentTarget && startCreateDrag(e, day)
   })
-  // People's busy bars, one thin lane each at the right edge.
-  people.forEach((p, i) => {
-    for (const b of p.blocks) {
-      const from = minutesInDay(b.startMs, day)
-      const to = minutesInDay(b.endMs, day)
-      if (to <= from) continue
-      col.append(
-        h('div', {
-          class: 'busy-bar',
-          title: `${nameOf(p.email)} busy ${hhmm(b.startMs)}–${hhmm(b.endMs)}${b.title ? ': ' + b.title : ''}`,
-          style: {
-            top: (from / 60) * HOUR_PX + 'px',
-            height: Math.max(3, ((to - from) / 60) * HOUR_PX) + 'px',
-            right: (people.length - 1 - i) * BAR_PX + 1 + 'px',
-            width: BAR_PX - 1 + 'px',
-            background: p.color
-          }
-        })
-      )
-    }
-  })
-  for (const item of placed) col.append(eventBlock(item, day))
+  for (const item of placed) col.append(item.other ? otherBlock(item, day) : eventBlock(item, day))
   // The new event being made in the card stays drawn where it will go.
   const making = S.pop?.kind === 'create' && S.pop.mode === 'event' && !S.pop.draft.allDay ? draftSpan(S.pop.draft) : null
   if (making && dayKey(making.startMs) === day) {
@@ -985,6 +1043,34 @@ function dayColumn(day, timed, people, barSpace) {
   return col
 }
 
+/** Someone else's event (availability): read-only, their colour, dashed. Hover for the details. */
+function otherBlock(item, day) {
+  const { ev, col, cols, span } = item
+  const top = (minutesInDay(item.from, day) / 60) * HOUR_PX
+  const height = Math.max(16, ((minutesInDay(item.to, day) - minutesInDay(item.from, day)) / 60) * HOUR_PX - 1)
+  const name = nameOf(ev.person.email)
+  const time = `${hhmm(span.startMs)} – ${hhmm(span.endMs)}`
+  return h(
+    'div',
+    {
+      class: 'ev other' + (height < 30 ? ' short' : height < 46 ? ' mid' : ''),
+      style: { top: top + 'px', height: height + 'px', left: `calc(100% * ${col / cols})`, width: `calc(100% / ${cols} - 2px)`, '--c': ev.person.color },
+      title: `${name}: ${ev.title || 'busy'}\n${time}`
+    },
+    h('div', { class: 'ev-title' }, h('span', { class: 'who', style: { background: ev.person.color } }, initials(ev.person.email)), h('span', null, ev.title || 'Busy'), height < 30 ? h('span', { class: 'ev-time inline-time' }, hhmm(span.startMs)) : null),
+    height < 30 ? null : h('div', { class: 'ev-time' }, time)
+  )
+}
+
+function otherChip(ev) {
+  return h(
+    'div',
+    { class: 'chip other', style: { '--c': ev.person.color }, title: `${nameOf(ev.person.email)}: ${ev.title || 'busy'} (all day)` },
+    h('span', { class: 'who', style: { background: ev.person.color } }, initials(ev.person.email)),
+    h('span', { class: 'chip-text' }, ev.title || 'Busy')
+  )
+}
+
 function eventBlock(item, day) {
   const { ev, from, to, col, cols } = item
   const top = (minutesInDay(from, day) / 60) * HOUR_PX
@@ -997,7 +1083,7 @@ function eventBlock(item, day) {
   const el = h(
     'div',
     {
-      class: 'ev' + (declined(ev) ? ' declined' : '') + (ev.free ? ' free' : '') + (short ? ' short' : '') + (mid ? ' mid' : '') + (taskDone ? ' done' : '') + (writable ? '' : ' locked'),
+      class: 'ev' + (isTmp(ev.id) ? ' saving' : '') + (declined(ev) ? ' declined' : '') + (ev.free ? ' free' : '') + (short ? ' short' : '') + (mid ? ' mid' : '') + (taskDone ? ' done' : '') + (writable ? '' : ' locked'),
       style: {
         top: top + 'px',
         height: height + 'px',
@@ -1248,7 +1334,7 @@ function taskRow(task, t) {
   const overdue = !done && taskDay(task) && taskDay(task) < t
   return h(
     'div',
-    { class: 'task-row' + (done ? ' done' : '') },
+    { class: 'task-row' + (done ? ' done' : '') + (isTmp(task.id) ? ' saving' : '') },
     h('button', { class: 'tick' + (done ? ' on' : '') + priorityClass(task.priority), 'aria-label': done ? 'Mark as not done' : 'Mark as done', onclick: () => toggleTask(task.id) }, done ? icon('check') : null),
     h(
       'button',
@@ -1352,32 +1438,70 @@ async function guarded(d, work) {
 }
 
 /** Creates the event of a draft (card or page). True when it was created. */
-async function createEvent(d) {
+function createEvent(d) {
   const cal = calsById().get(d.calendarId)
   addGuest(d)
   const timing = timingOf(draftSpan(d), ZONE)
-  const answer = await run(() =>
-    request('event.create', {
-      accountId: cal.accountId,
-      calendarId: cal.id,
-      title: d.title.trim() || 'Busy',
-      start: timing.start,
-      timeZone: timing.timeZone,
-      duration: timing.duration,
-      allDay: timing.allDay,
-      description: d.description,
-      location: d.location,
-      invite: d.guests,
-      videoCall: d.videoCall,
-      repeat: d.repeat || '',
-      free: !!d.free
-    })
-  )
-  if (!answer) return false
+  const title = d.title.trim() || 'Busy'
+  const input = {
+    accountId: cal.accountId,
+    calendarId: cal.id,
+    title,
+    start: timing.start,
+    timeZone: timing.timeZone,
+    duration: timing.duration,
+    allDay: timing.allDay,
+    description: d.description,
+    location: d.location,
+    invite: d.guests,
+    videoCall: d.videoCall,
+    repeat: d.repeat || '',
+    free: !!d.free
+  }
+  // Drawn at once, as "saving", and replaced by Morgen's event when it answers.
+  const tmp = {
+    id: `tmp-${++tmpSeq}`,
+    accountId: cal.accountId,
+    calendarId: cal.id,
+    title,
+    start: timing.start,
+    timeZone: timing.timeZone,
+    duration: timing.duration,
+    allDay: timing.allDay,
+    description: d.description || '',
+    descriptionLocked: false,
+    location: d.location || '',
+    locationKey: null,
+    participants: d.guests.map((email) => ({ key: email, email, name: '', status: 'needs-action', organizer: false, self: false })),
+    moreEmails: [],
+    meet: null,
+    free: !!d.free,
+    privacy: 'public',
+    alerts: null,
+    masterEventId: null,
+    recurrenceId: null,
+    recurrenceIdTimeZone: null,
+    taskId: null,
+    progress: null
+  }
+  placeEvent(tmp)
   try {
     localStorage.setItem('morgen.lastCal', cal.id)
   } catch {}
-  placeEvent(answer.event)
+  void saveLater(
+    `New event "${title}"`,
+    () => request('event.create', input),
+    (answer) => {
+      placeEvent(answer.event, tmp.id)
+      // A repeating event comes back as its series: read the weeks for every day of it.
+      if (d.repeat) void loadWeeks(true)
+    },
+    () => {
+      dropEvent(tmp.id)
+      // Nothing typed is lost: the card opens again with it.
+      if (!S.pop && !S.page) S.pop = { kind: 'create', mode: 'event', draft: d, anchor: 80 }
+    }
+  )
   return true
 }
 
@@ -1389,15 +1513,20 @@ async function rsvp(ev, status) {
     mode = await askSeries('Answer')
     if (!mode) return
   }
-  const answer = await run(() => request('event.rsvp', { ref: refOf(ev), self, status, mode }))
-  if (!answer) return
-  placeEvent(answer.event, ev.id)
-  // A whole series answered: Morgen may send the series back, not this day. Read the weeks again.
-  if (answer.reload) {
-    S.pop = null
-    void loadWeeks(true)
-  } else if (S.pop?.kind === 'view' && S.pop.ev.id === ev.id) S.pop = { ...S.pop, ev: answer.event }
+  placeEvent({ ...ev, participants: ev.participants.map((p) => (p.self ? { ...p, status } : p)) })
   render()
+  void saveLater(
+    'Your answer',
+    () => request('event.rsvp', { ref: refOf(ev), self, status, mode }),
+    (answer) => {
+      // A whole series answered: Morgen may send the series back, not this day. Read the weeks again.
+      if (answer.reload) {
+        if (S.pop?.kind === 'view' && S.pop.ev.id === ev.id) S.pop = null
+        void loadWeeks(true)
+      } else placeEvent(answer.event, ev.id)
+    },
+    () => placeEvent(ev)
+  )
 }
 
 function viewCard() {
@@ -1419,7 +1548,20 @@ function viewCard() {
       h('span', { class: 'swatch round', style: { background: cal?.color ?? '#888' } }),
       h('span', { class: 'pop-cal' }, cal?.name ?? 'Calendar'),
       canWrite(ev) ? null : h('span', { class: 'muted', title: 'Read-only calendar' }, icon('lock')),
-      h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: closePop }, icon('x'))
+      canWrite(ev)
+        ? h(
+            'button',
+            {
+              class: 'icon-btn' + (S.pop.armed ? ' danger-on' : ''),
+              'aria-label': 'Delete event',
+              title: S.pop.armed ? 'Press again to delete' : 'Delete',
+              onclick: () => (S.pop.armed ? void deleteEvent(ev) : ((S.pop.armed = true), render()))
+            },
+            icon('trash'),
+            S.pop.armed ? h('span', { class: 'small' }, 'Delete?') : null
+          )
+        : null,
+      h('button', { class: 'icon-btn close', 'aria-label': 'Close', onclick: closePop }, icon('x'))
     ),
     h(
       'div',
@@ -1530,12 +1672,10 @@ function createCard() {
   const save = () => guarded(d, saveNow)
   const saveNow = async () => {
     if (task) {
-      const answer = await run(() => request('task.create', { title: d.title.trim() || 'Task', ...dueOf(d.date, '', ZONE), description: d.description }))
-      if (!answer) return
-      keepTask(answer.task)
+      createTask({ title: d.title.trim() || 'Task', ...dueOf(d.date, '', ZONE), description: d.description })
       return closePop()
     }
-    if (await createEvent(d)) closePop()
+    if (createEvent(d)) closePop()
   }
   const more = () => {
     addGuest(d)
@@ -1697,7 +1837,7 @@ function eventPage() {
     }
     addGuest(d)
     if (!ev) {
-      if (await createEvent(d)) closePage()
+      if (createEvent(d)) closePage()
       return
     }
     const patch = eventPatch(ev, d, ZONE)
@@ -1707,11 +1847,21 @@ function eventPage() {
       mode = await askSeries('Change')
       if (!mode) return
     }
-    const answer = await run(() => request('event.update', { ref: refOf(ev), patch, mode }))
-    if (!answer) return
-    placeEvent(answer.event, ev.id)
+    placeEvent(applyPatch(ev, patch))
     closePage()
-    if (answer.reload) void loadWeeks(true)
+    void saveLater(
+      `Change "${ev.title || 'event'}"`,
+      () => request('event.update', { ref: refOf(ev), patch, mode }),
+      (answer) => {
+        placeEvent(answer.event, ev.id)
+        if (answer.reload) void loadWeeks(true)
+      },
+      () => {
+        placeEvent(ev)
+        // What was typed comes back with the page.
+        if (!S.pop && !S.page) S.page = { kind: 'event', ev, draft: d }
+      }
+    )
   }
 
   const remove = async () => {
@@ -1719,16 +1869,7 @@ function eventPage() {
       S.deleteArmed = true
       return render()
     }
-    let mode
-    if (ev.masterEventId) {
-      mode = await askSeries('Delete')
-      if (!mode) return
-    }
-    const answer = await run(() => request('event.delete', { ref: refOf(ev), mode }))
-    if (!answer) return
-    dropEvent(ev.id)
-    closePage()
-    if (mode && mode !== 'single') void loadWeeks(true)
+    void deleteEvent(ev)
   }
 
   const statusIcon = (email) => {
@@ -1996,11 +2137,7 @@ function taskPage() {
     }
     const due = dueOf(d.day, d.time, ZONE)
     if (!task) {
-      const answer = await run(() =>
-        request('task.create', { title: d.title, ...due, priority: Number(d.priority) || 0, estimatedDuration: d.estimate || null, description: d.description })
-      )
-      if (!answer) return
-      keepTask(answer.task)
+      createTask({ title: d.title.trim(), ...due, priority: Number(d.priority) || 0, estimatedDuration: d.estimate || null, description: d.description })
       return closePage()
     }
     const patch = {}
@@ -2010,22 +2147,25 @@ function taskPage() {
     if ((d.estimate || null) !== (task.estimatedDuration || null)) patch.estimatedDuration = d.estimate || null
     if (d.description !== (task.description || '')) patch.description = d.description
     if (!Object.keys(patch).length) return closePage()
-    const answer = await run(() => request('task.update', { id: task.id, patch }))
-    if (!answer) return
-    keepTask(answer.task)
+    keepTask({ ...task, ...patch })
     closePage()
+    void saveLater(
+      `Change "${task.title}"`,
+      () => request('task.update', { id: task.id, patch }),
+      (answer) => keepTask(answer.task),
+      () => keepTask(task)
+    )
   }
   const remove = async () => {
     if (!S.deleteArmed) {
       S.deleteArmed = true
       return render()
     }
-    const answer = await run(() => request('task.delete', { id: task.id }))
-    if (!answer) return
     edits += 1
     S.tasks = (S.tasks ?? []).filter((t) => t.id !== task.id)
     S.done = S.done.filter((t) => t.id !== task.id)
     closePage()
+    void saveLater(`Delete "${task.title}"`, () => request('task.delete', { id: task.id }), () => {}, () => keepTask(task))
   }
   const estimates = ['', 'PT15M', 'PT30M', 'PT45M', 'PT1H', 'PT1H30M', 'PT2H', 'PT3H', 'PT4H']
   if (d.estimate && !estimates.includes(d.estimate)) estimates.push(d.estimate)
@@ -2241,6 +2381,14 @@ document.addEventListener('keydown', (e) => {
 })
 
 // ---------- start ----------
+
+// The worker read a week or the tasks again behind its copy: take its copy (no Morgen call).
+orca.plugin.on('weeks.updated', ({ week }) => {
+  if (S.auth?.connected && S.weeks[week]) void loadWeeks(false, [week])
+})
+orca.plugin.on('tasks.updated', () => {
+  if (S.auth?.connected) void loadTasks()
+})
 
 orca.plugin.on('auth.changed', (payload) => {
   S.auth = payload

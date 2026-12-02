@@ -8,6 +8,7 @@ import {
   MIN,
   addDays,
   alertLabel,
+  applyPatch,
   atLocal,
   draftOf,
   minutesInDay,
@@ -213,4 +214,14 @@ test('reminders in words; busy or free is part of an edit', () => {
   const d = draftOf(e)
   d.free = true
   assert.deepEqual(eventPatch(e, d, 'Europe/Brussels'), { free: true })
+})
+
+test('applyPatch shows an edit before Morgen answers', () => {
+  const e = ev({ participants: [{ key: 'k1', email: 'robin@acme.com', status: 'accepted' }] })
+  const next = applyPatch(e, { title: 'New', start: '2026-12-02T11:00:00', duration: 'PT30M', timeZone: 'Europe/Brussels', allDay: false, invite: ['pat@acme.com'], uninvite: ['k1'], free: true })
+  assert.equal(next.title, 'New')
+  assert.equal(next.start, '2026-12-02T11:00:00')
+  assert.equal(next.free, true)
+  assert.deepEqual(next.participants.map((p) => [p.email, p.status]), [['pat@acme.com', 'needs-action']])
+  assert.equal(e.title, 'T', 'the original is left as it was')
 })

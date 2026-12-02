@@ -19,7 +19,13 @@ view, with your Morgen tasks.
     start, end, time zone, repeat, location, video call with **Join**, reminder, busy or free.
     When you are invited, **Decline / Maybe / Accept** answer the organizer. Only **More**, at
     the bottom right, opens the whole page to edit (title, time, guests, find a time, location,
-    description) or delete it.
+    description). The bin at the top of the card deletes it (press twice).
+- **Nothing waits on Morgen**: a new event, a move, an edit, a delete, an answer to an invitation
+  or a task change shows at once and goes to Morgen in the background (the refresh button turns
+  while it does). A new event looks striped until Morgen gives it its id. If Morgen refuses, the
+  change is put back, the bar says why, and a new event's card opens again with what you typed.
+  Weeks and tasks are kept in the plugin, so the panel shows them at once after a start and
+  reads Morgen behind them.
   - **Calendars** (the layers button): tick which calendars show. Kept in the plugin (Morgen's
     API cannot change the "visible" switch of its own app), so hiding one here does not hide it
     in Morgen. Holidays and birthdays calendars are read-only.
@@ -30,8 +36,9 @@ view, with your Morgen tasks.
   - In the event page, **Find a time** draws you and every guest on that day (7–21). Click a line
     to put the event there, or press one of the times under **Free for everyone**. It warns when
     someone is busy at the chosen time.
-  - The people button at the top keeps up to 8 people: their busy time shows as a thin bar in
-    their colour at the right of each day column (hover for the time).
+  - The people button at the top keeps up to 8 people: their events show among yours as dashed
+    boxes in their colour, with their initials, title and time (private ones say Busy). Their
+    whole-day events show in the all-day row.
   - This reads the person's calendar through one of your Google accounts (the one with the same
     domain, else the first). It works for people whose calendar that account can see, which is
     usually everyone in the same Google Workspace. Morgen does not document this way of reading a
@@ -60,8 +67,9 @@ Morgen allows **300 points every 15 minutes**: a list costs 10, anything else 1.
 - One week of events costs 10 points **per account** (all calendars of an account in one call).
   A 3-day view across two weeks reads both. A week is kept for 5 minutes, and the last 12 weeks
   are kept in the plugin's storage, so the panel shows them at once after a start.
-- While the panel is shown it asks every minute; the worker answers from its copy until the copy
-  is 5 minutes old (tasks: 1 minute). With fewer than 60 points left, an old copy stays until
+- While the panel is shown it asks every minute. The worker always answers from its copy; when
+  the copy is 5 minutes old (tasks: 1 minute) it reads Morgen again behind it and the panel takes
+  the new copy when it lands. With fewer than 60 points left, an old copy stays until
   the window resets. The refresh button always reads Morgen again.
 - Edits cost 1–2 points and change the kept copy in place, so nothing is read again after them.
 - Each person in the availability list costs 10 points per week shown, kept for 30 minutes (a
