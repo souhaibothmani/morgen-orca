@@ -330,3 +330,14 @@ test('two quick bells: both choices are kept', async () => {
   await Promise.all([o.ask('cals.remind', { calendarId: C1, on: false }), o.ask('cals.remind', { calendarId: 'hol', on: true })])
   assert.deepEqual(o.storage.get('morgen.remind'), { [C1]: false, hol: true })
 })
+
+test('status bar: a short meeting already over gives way to the next one', async () => {
+  morgen.events = [ev('Short', C1, '10:00', { duration: 'PT5M' }), ev('Next', C1, '10:06')]
+  clock = Date.parse('2026-12-02T10:03:00+01:00')
+  const o = fakeOrca()
+  await checkReminders()
+  assert.equal(o.callsOf('statusBar.update').at(-1).text, '📅 Short now')
+  clock = Date.parse('2026-12-02T10:05:30+01:00')
+  await checkReminders()
+  assert.equal(o.callsOf('statusBar.update').at(-1).text, '📅 Next in 1 min')
+})

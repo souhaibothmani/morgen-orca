@@ -1135,6 +1135,8 @@ export default function activate(orca: OrcaWorkerApi): void {
           try {
             await fetchWeek({ ...span, accounts: [accountId] }, accountId)
             failedAt.delete(id)
+            // A panel showing this week takes the new copy now, not at its next poll.
+            orca.panels.post('weeks.updated', { week: span.week })
           } catch (error) {
             failedAt.set(id, t)
             orca.log(`reminders: week ${span.week} not read: ${(error as Error).message}`)
@@ -1168,6 +1170,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     } catch (error) {
       orca.log(`reminders: ${(error as Error).message}`)
+      // An old "in 12 min" must not stay: hidden until a check succeeds.
+      await showStatus({ id: 'next', visible: false })
     } finally {
       checking = false
     }

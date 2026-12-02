@@ -176,7 +176,7 @@ const isCandidate = (ev: MEvent) => !ev.allDay && !ev.cancelled && !ev.participa
 
 /**
  * The next meeting in the shown calendars: the earliest one that starts within STATUS_AHEAD_MS
- * or started less than STATUS_AFTER_MS ago. Null when there is none.
+ * or started less than STATUS_AFTER_MS ago and has not ended. Null when there is none.
  */
 export function nextMeeting(events: MEvent[], shown: Set<string>, now: number): Due | null {
   let best: Due | null = null
@@ -184,7 +184,10 @@ export function nextMeeting(events: MEvent[], shown: Set<string>, now: number): 
     if (!shown.has(ev.calendarId) || !isCandidate(ev)) continue
     const startMs = localToMs(ev.start, ev.timeZone)
     if (!Number.isFinite(startMs) || startMs - now > STATUS_AHEAD_MS || now - startMs >= STATUS_AFTER_MS) continue
-    if (!best || startMs < best.startMs) best = { ev, startMs, endMs: startMs + Math.max(0, durationMs(ev.duration)), key: reminderKey(ev, startMs) }
+    const endMs = startMs + Math.max(0, durationMs(ev.duration))
+    // A short meeting already over gives way to the next one.
+    if (startMs < now && endMs <= now) continue
+    if (!best || startMs < best.startMs) best = { ev, startMs, endMs, key: reminderKey(ev, startMs) }
   }
   return best
 }
