@@ -2,7 +2,6 @@
 // worker (`orca.plugin.request`), which is the part that calls Morgen.
 // Screens: Connect -> Calendar (1 or 3 days) / Tasks, and the event and task pages.
 import {
-  DAY,
   HOUR,
   MIN,
   addDays,
@@ -2264,7 +2263,11 @@ orca.plugin.on('auth.changed', (payload) => {
 function poll() {
   if (document.visibilityState !== 'visible' || !S.auth?.connected || busyNow() || drag) return
   // A card or page being filled in is not redrawn by loads under it (focus, a half-typed time).
-  if (S.page || S.pop) return render()
+  if (S.page || S.pop) {
+    // Only the now line moves; a redraw would take the focus from a field being typed in.
+    const typing = document.activeElement?.matches?.('input, textarea, select')
+    return typing ? undefined : render()
+  }
   void loadWeeks()
   // Tasks cost 10 points a read: every minute on the Tasks tab, every 5 elsewhere.
   if (S.view.tab === 'tasks' || Date.now() - (S.tasksAt ?? 0) > 5 * 60_000) void loadTasks()
