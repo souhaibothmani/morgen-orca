@@ -18,10 +18,10 @@ const day = (n) => {
 }
 const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone
 const cals = [
-  { id: 'c-work', accountId: 'a1', provider: 'google', name: 'sam@acme.com', color: '#3d5af5', accountEmail: 'sam@acme.com', writable: true, isDefault: true, visibleInMorgen: true, sortOrder: 0, defaultAlerts: ['-PT10M'] },
-  { id: 'c-hol', accountId: 'a1', provider: 'google', name: 'Holidays', color: '#16a765', accountEmail: 'sam@acme.com', writable: false, isDefault: false, visibleInMorgen: true, sortOrder: 1, defaultAlerts: [] },
-  { id: 'c-home', accountId: 'a2', provider: 'icloud', name: 'Home', color: '#f5833d', accountEmail: null, writable: true, isDefault: true, visibleInMorgen: true, sortOrder: 0, defaultAlerts: ['-PT10M'] },
-  { id: 'c-side', accountId: 'a3', provider: 'google', name: 'side@gmail.com', color: '#d6409f', accountEmail: 'side@gmail.com', writable: true, isDefault: true, visibleInMorgen: true, sortOrder: 0, defaultAlerts: ['-PT10M'] }
+  { id: 'c-work', accountId: 'a1', provider: 'google', name: 'sam@acme.com', color: '#3d5af5', accountEmail: 'sam@acme.com', writable: true, isDefault: true, visibleInMorgen: true, sortOrder: 0, defaultAlerts: ['-PT10M'], defaultAlertsAllDay: ['-P1D'] },
+  { id: 'c-hol', accountId: 'a1', provider: 'google', name: 'Holidays', color: '#16a765', accountEmail: 'sam@acme.com', writable: false, isDefault: false, visibleInMorgen: true, sortOrder: 1, defaultAlerts: [], defaultAlertsAllDay: [] },
+  { id: 'c-home', accountId: 'a2', provider: 'icloud', name: 'Home', color: '#f5833d', accountEmail: null, writable: true, isDefault: true, visibleInMorgen: true, sortOrder: 0, defaultAlerts: ['-PT10M'], defaultAlertsAllDay: ['-P1D'] },
+  { id: 'c-side', accountId: 'a3', provider: 'google', name: 'side@gmail.com', color: '#d6409f', accountEmail: 'side@gmail.com', writable: true, isDefault: true, visibleInMorgen: true, sortOrder: 0, defaultAlerts: ['-PT10M'], defaultAlertsAllDay: ['-P1D'] }
 ]
 let hidden = []
 let people = location.hash.includes('people') ? ['robin.vale@acme.com'] : []

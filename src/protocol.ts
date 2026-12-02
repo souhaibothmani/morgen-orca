@@ -60,6 +60,8 @@ export type MCal = {
   sortOrder: number
   /** The calendar's own reminders for timed events, as offsets like -PT10M. */
   defaultAlerts: string[]
+  /** The same for all-day events. */
+  defaultAlertsAllDay: string[]
 }
 
 export type CalData = { calendars: MCal[]; hidden: string[]; loadedAt: number }
@@ -84,6 +86,8 @@ export type Participant = {
   /** accepted, declined, tentative, needs-action */
   status: string
   organizer: boolean
+  /** Morgen's roles as listed (attendee, owner, optional...): an answer sends them back unchanged. */
+  roles?: Record<string, boolean>
   /** The account owner (you). */
   self: boolean
 }

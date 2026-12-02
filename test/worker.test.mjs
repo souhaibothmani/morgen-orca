@@ -460,6 +460,9 @@ test('RSVP sends the whole participant with its roles; a repeat becomes a recurr
   const up = calls.find((c) => c.path === '/events/update')
   assert.deepEqual(up.body.participants, { abc: { '@type': 'Participant', email: 'sam@acme.com', roles: { attendee: true }, participationStatus: 'tentative' } })
   assert.deepEqual(up.query, {})
+  calls.length = 0
+  await o.ask('event.rsvp', { ref, self: { key: 'abc', email: 'sam@acme.com', organizer: false, roles: { attendee: true, optional: true } }, status: 'accepted' })
+  assert.deepEqual(calls.find((c) => c.path === '/events/update').body.participants.abc.roles, { attendee: true, optional: true }, 'an optional guest stays optional')
   await assert.rejects(o.ask('event.rsvp', { ref, self: { key: 'abc', email: 'x' }, status: 'maybe' }), (e) => e.code === 'invalid_params')
   const b = createBody({ accountId: 'a', calendarId: 'c', title: 'Gym', start: '2026-12-02T07:00:00', duration: 'PT1H', allDay: false, timeZone: 'Europe/Brussels', repeat: 'weekly', free: true })
   assert.deepEqual(b.recurrenceRules, [{ '@type': 'RecurrenceRule', frequency: 'weekly', interval: 1, byDay: [{ '@type': 'NDay', day: 'we' }] }])

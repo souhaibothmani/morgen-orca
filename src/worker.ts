@@ -123,6 +123,7 @@ type RawCal = {
   sortOrder?: number
   myRights?: { mayWriteAll?: boolean; mayWriteOwn?: boolean }
   defaultAlertsWithTime?: Record<string, { trigger?: { offset?: string } } | null>
+  defaultAlertsWithoutTime?: Record<string, { trigger?: { offset?: string } } | null>
   'morgen.so:metadata'?: { visible?: boolean; overrideColor?: string; overrideName?: string }
 }
 
@@ -146,7 +147,8 @@ export function toCals(raw: RawCal[]): MCal[] {
       isDefault: !!c.isDefault,
       visibleInMorgen: meta.visible !== false,
       sortOrder: c.sortOrder ?? 0,
-      defaultAlerts: offsetsOf(c.defaultAlertsWithTime)
+      defaultAlerts: offsetsOf(c.defaultAlertsWithTime),
+      defaultAlertsAllDay: offsetsOf(c.defaultAlertsWithoutTime)
     }
   })
 }
@@ -180,7 +182,7 @@ export function htmlToText(html: string): string {
 type RawParticipant = {
   name?: string
   email?: string
-  roles?: { owner?: boolean; attendee?: boolean }
+  roles?: Record<string, boolean>
   accountOwner?: boolean
   participationStatus?: string
 }
@@ -230,6 +232,7 @@ export function toEvent(raw: RawEvent): MEvent {
     name: p.name ?? '',
     status: p.participationStatus ?? 'needs-action',
     organizer: !!p.roles?.owner,
+    roles: { ...(p.roles ?? {}) },
     self: !!p.accountOwner
   }))
   const meta = raw['morgen.so:metadata'] ?? {}
@@ -748,7 +751,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       calendarId: ref.calendarId,
       id: ref.id,
       participants: {
-        [self.key]: { '@type': 'Participant', email: self.email, roles: { attendee: true, ...(self.organizer ? { owner: true } : {}) }, participationStatus: status }
+        [self.key]: { '@type': 'Participant', email: self.email, roles: { ...(self.roles ?? {}), attendee: true, ...(self.organizer ? { owner: true } : {}) }, participationStatus: status }
       }
     }
     const raw = await morgen<RawEvent>('POST', '/events/update', { body, query: series ? { seriesUpdateMode: mode as SeriesMode } : undefined })

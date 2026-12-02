@@ -1341,6 +1341,17 @@ function closePop() {
   render()
 }
 
+/** Runs `work` unless the same draft is already saving (two Enters would make two events). */
+async function guarded(d, work) {
+  if (d.saving) return
+  d.saving = true
+  try {
+    return await work()
+  } finally {
+    d.saving = false
+  }
+}
+
 /** Creates the event of a draft (card or page). True when it was created. */
 async function createEvent(d) {
   const cal = calsById().get(d.calendarId)
@@ -1382,18 +1393,24 @@ async function rsvp(ev, status) {
   const answer = await run(() => request('event.rsvp', { ref: refOf(ev), self, status, mode }))
   if (!answer) return
   placeEvent(answer.event, ev.id)
-  if (S.pop?.kind === 'view' && S.pop.ev.id === ev.id) S.pop = { ...S.pop, ev: answer.event }
+  // A whole series answered: Morgen may send the series back, not this day. Read the weeks again.
+  if (answer.reload) {
+    S.pop = null
+    void loadWeeks(true)
+  } else if (S.pop?.kind === 'view' && S.pop.ev.id === ev.id) S.pop = { ...S.pop, ev: answer.event }
   render()
-  if (answer.reload) void loadWeeks(true)
 }
 
 function viewCard() {
+  // The newest copy of the event (a poll or a change may have replaced it since the click).
+  const newer = allEvents().find((e) => e.id === S.pop.ev.id && e.calendarId === S.pop.ev.calendarId)
+  if (newer) S.pop.ev = newer
   const { ev } = S.pop
   const cal = calsById().get(ev.calendarId)
   const span = spanOf(ev)
   const self = ev.participants.find((p) => p.self)
   const others = ev.participants.filter((p) => p.email || p.name)
-  const reminders = ev.alerts === null ? cal?.defaultAlerts ?? [] : ev.alerts
+  const reminders = ev.alerts === null ? (ev.allDay ? cal?.defaultAlertsAllDay : cal?.defaultAlerts) ?? [] : ev.alerts
   const desc = ev.description
   const long = desc.length > 280 || desc.split('\n').length > 6
   return [
@@ -1453,7 +1470,7 @@ function viewCard() {
       h('span', null, 'starts'),
       h('span', null, fullDate(span.startMs, span.allDay)),
       h('span', null, 'ends'),
-      h('span', null, fullDate(span.allDay ? span.endMs - DAY : span.endMs, span.allDay)),
+      h('span', null, span.allDay ? dayLabel(addDays(dayKey(span.endMs), -1)) : fullDate(span.endMs, false)),
       span.allDay ? null : [h('span', null, 'time zone'), h('span', null, ev.timeZone || ZONE)],
       h('span', null, 'repeat'),
       h('span', null, ev.masterEventId ? 'Repeats' : 'No repeat')
@@ -1510,7 +1527,9 @@ function createCard() {
   const cals = (S.cals?.calendars ?? []).filter((c) => c.writable)
   const cal = calsById().get(d.calendarId)
   const task = S.pop.mode === 'task'
-  const save = async () => {
+  // One save at a time per draft: a second Enter while the first is on its way does nothing.
+  const save = () => guarded(d, saveNow)
+  const saveNow = async () => {
     if (task) {
       const answer = await run(() => request('task.create', { title: d.title.trim() || 'Task', ...dueOf(d.date, '', ZONE), description: d.description }))
       if (!answer) return
@@ -1538,7 +1557,13 @@ function createCard() {
       h(
         'div',
         { class: 'pop-tabs' },
-        h('button', { class: task ? 'on' : '', onclick: () => ((S.pop.mode = 'task'), render()) }, 'Task'),
+        h('button', { class: task ? 'on' : '', onclick: () => {
+            // The event's default title is no name for a task.
+            if (d.title === 'Busy') d.title = ''
+            S.pop.mode = 'task'
+            render()
+          }
+        }, 'Task'),
         h('button', { class: task ? '' : 'on', onclick: () => ((S.pop.mode = 'event'), render()) }, 'Event')
       )
     ),
@@ -1664,7 +1689,9 @@ function eventPage() {
   const span = draftSpan(d)
   const lengthMin = Math.round((span.endMs - span.startMs) / MIN)
 
-  const save = async () => {
+  // One save at a time per draft: a second Enter while the first is on its way does nothing.
+  const save = () => guarded(d, saveNow)
+  const saveNow = async () => {
     if (!d.title.trim()) {
       S.error = 'Give the event a title.'
       return render()
@@ -1882,7 +1909,7 @@ function addGuest(d) {
 
 /** The event page needs its day's own events and its guests' busy time. */
 function loadForDraft() {
-  const d = S.page?.draft
+  const d = S.page?.draft ?? S.pop?.draft
   if (!d) return
   const week = weekOf(d.date)
   if (!S.weeks[week]) void loadWeeks(false, [week])
@@ -1961,7 +1988,9 @@ function taskPage() {
     if (again) render()
   }
   const done = task ? isDone(findTask(task.id) ?? task) : false
-  const save = async () => {
+  // One save at a time per draft: a second Enter while the first is on its way does nothing.
+  const save = () => guarded(d, saveNow)
+  const saveNow = async () => {
     if (!d.title.trim()) {
       S.error = 'Give the task a title.'
       return render()
@@ -2234,7 +2263,8 @@ orca.plugin.on('auth.changed', (payload) => {
  */
 function poll() {
   if (document.visibilityState !== 'visible' || !S.auth?.connected || busyNow() || drag) return
-  if (S.page) return render()
+  // A card or page being filled in is not redrawn by loads under it (focus, a half-typed time).
+  if (S.page || S.pop) return render()
   void loadWeeks()
   // Tasks cost 10 points a read: every minute on the Tasks tab, every 5 elsewhere.
   if (S.view.tab === 'tasks' || Date.now() - (S.tasksAt ?? 0) > 5 * 60_000) void loadTasks()
