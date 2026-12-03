@@ -209,7 +209,11 @@ function visibleEvents() {
 
 // ---------- worker calls ----------
 
-const request = (name, input) => orca.plugin.request(name, input)
+/**
+ * Orca checks every request input as strict JSON: one `undefined` anywhere (a `mode` left out for
+ * an event that does not repeat) makes it "input: Invalid input". Sent as JSON, it drops them.
+ */
+const request = (name, input) => orca.plugin.request(name, input === undefined ? undefined : JSON.parse(JSON.stringify(input)))
 
 /** Runs a worker call; an error shows in the bar (unless `quiet`) and answers undefined. */
 async function run(work, quiet = false) {

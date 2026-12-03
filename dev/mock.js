@@ -150,6 +150,9 @@ window.orca = {
   plugin: {
     // Orca's real caps (read from its bundle): 66,560 bytes per panel request, 1 MiB per answer.
     request: async (name, input) => {
+      // As Orca (zod json()): an `undefined` anywhere in the input is "input: Invalid input".
+      const strict = (v) => v === undefined ? false : Array.isArray(v) ? v.every(strict) : v && typeof v === 'object' ? Object.values(v).every(strict) : true
+      if (input !== undefined && !strict(input)) throw Object.assign(new Error('input: Invalid input'), { code: 'invalid_params' })
       window.__calls.push({ name, input: structuredClone(input ?? null) })
       const asked = new TextEncoder().encode(JSON.stringify({ name, input })).length
       if (asked > 66_560) throw Object.assign(new Error('message too large'), { code: 'too_large' })
@@ -160,6 +163,7 @@ window.orca = {
         throw Object.assign(new Error('Morgen answered 500: down'), { code: 'action_failed' })
       }
       const answer = structuredClone(await answers[name](input ?? {}))
+      if (answer !== undefined && !strict(answer)) throw Object.assign(new Error('output: Invalid input'), { code: 'action_failed' })
       if (new TextEncoder().encode(JSON.stringify(answer ?? null)).length > 1_048_576) throw Object.assign(new Error('answer too large'), { code: 'too_large' })
       return answer
     },

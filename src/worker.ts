@@ -518,7 +518,15 @@ export function checkReminders(): Promise<void> {
   return checkNow ? checkNow() : Promise.resolve()
 }
 
+/** Orca checks answers as strict JSON too: no `undefined` anywhere. */
+export function jsonOnly<T>(value: T): T {
+  return value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T)
+}
+
 export default function activate(orca: OrcaWorkerApi): void {
+  /** orca.panels.handle, with every answer sent as strict JSON (see jsonOnly). */
+  const serve: OrcaWorkerApi['panels']['handle'] = ((name: string, fn: (input: never, ctx: never) => unknown) =>
+    orca.panels.handle(name as never, (async (input: never, ctx: never) => jsonOnly(await fn(input, ctx))) as never)) as never
   const auto = autoReminders
   const notifier = createNotifier(orca as unknown as Parameters<typeof createNotifier>[0], 'morgen-orca', new URL('../assets/notify.png', import.meta.url), testNotify ?? {})
   const budget: Budget = { remaining: null, resetAt: 0 }
@@ -731,9 +739,9 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // ---------- handlers ----------
 
-  orca.panels.handle('auth.status', () => status(orca))
+  serve('auth.status', () => status(orca))
 
-  orca.panels.handle('auth.connect', async ({ key: value }) => {
+  serve('auth.connect', async ({ key: value }) => {
     const clean = cleanKey(value)
     if (!clean) throw fail('invalid_params', 'Paste your Morgen API key first.')
     // Prove the key works before keeping it.
@@ -756,7 +764,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return result
   })
 
-  orca.panels.handle('auth.disconnect', async () => {
+  serve('auth.disconnect', async () => {
     if (await useKeychain(orca)) await orca.secrets.delete(KEY)
     await orca.storage.delete(KEY)
     await forget()
@@ -780,12 +788,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     return data ? remindMap(data.calendars, data.hidden, await chosenReminders()) : {}
   }
 
-  orca.panels.handle('cals.load', async ({ fresh }) => {
+  serve('cals.load', async ({ fresh }) => {
     const data = await loadCals(!!fresh)
     return { ...data, remind: await remindOf(data) }
   })
 
-  orca.panels.handle('cals.hide', async ({ hidden }) => {
+  serve('cals.hide', async ({ hidden }) => {
     const clean = [...new Set(hidden.filter((id) => typeof id === 'string'))]
     await orca.storage.set(HIDDEN_KEY, clean)
     if (cals) {
@@ -795,7 +803,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { hidden: clean, remind: await remindOf(cals) }
   })
 
-  orca.panels.handle('cals.remind', async ({ calendarId, on }) => {
+  serve('cals.remind', async ({ calendarId, on }) => {
     if (typeof calendarId !== 'string' || !calendarId) throw fail('invalid_params', 'Which calendar?')
     // One change at a time: two quick clicks must not read the same old list.
     const work = remindWrites.then(async () => {
@@ -809,9 +817,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { remind: await remindOf(cals) }
   })
 
-  orca.panels.handle('notify.pending', () => ({ target: notifier.takePending() as ReminderTarget | null }))
+  serve('notify.pending', () => ({ target: notifier.takePending() as ReminderTarget | null }))
 
-  orca.panels.handle('events.week', async (ask) => {
+  serve('events.week', async (ask) => {
     await hydrate()
     const errors: Record<string, string> = {}
     const parts = await Promise.all(
@@ -848,7 +856,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return answer
   })
 
-  orca.panels.handle('event.create', async (draft) => {
+  serve('event.create', async (draft) => {
     const raw = await morgen<{ data: { event: RawEvent } }>('POST', '/events/create', { body: createBody(draft) })
     const event = toEvent(raw.data.event)
     placeEvent(event)
@@ -857,7 +865,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { event }
   })
 
-  orca.panels.handle('event.update', async ({ ref, patch, mode }) => {
+  serve('event.update', async ({ ref, patch, mode }) => {
     const series = !!(ref.masterEventId && mode && mode !== 'single')
     const raw = await morgen<RawEvent>('POST', '/events/update', {
       body: updateBody(ref, patch),
@@ -869,7 +877,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { event, reload: series }
   })
 
-  orca.panels.handle('event.rsvp', async ({ ref, self, status, mode }) => {
+  serve('event.rsvp', async ({ ref, self, status, mode }) => {
     if (!['accepted', 'tentative', 'declined'].includes(status)) throw fail('invalid_params', `Unknown answer "${status}".`)
     const series = !!(ref.masterEventId && mode && mode !== 'single')
     // Morgen wants the whole participant, roles included (verified live), keyed as it listed them.
@@ -888,7 +896,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { event, reload: series }
   })
 
-  orca.panels.handle('event.delete', async ({ ref, mode }) => {
+  serve('event.delete', async ({ ref, mode }) => {
     const series = !!(ref.masterEventId && mode && mode !== 'single')
     try {
       await morgen('POST', '/events/delete', {
@@ -910,7 +918,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return tasksLoading
   }
 
-  orca.panels.handle('tasks.load', async ({ fresh }) => {
+  serve('tasks.load', async ({ fresh }) => {
     await hydrate()
     if (tasks && !fresh) {
       // At once from the copy; an old one is read again behind it.
@@ -947,7 +955,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return loaded
   }
 
-  orca.panels.handle('task.create', async (draft: TaskDraft) => {
+  serve('task.create', async (draft: TaskDraft) => {
     const title = draft.title.trim()
     if (!title) throw fail('invalid_params', 'A task needs a title.')
     const body: Record<string, unknown> = { title }
@@ -970,7 +978,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { task }
   })
 
-  orca.panels.handle('task.update', async ({ id, patch }: { id: string; patch: TaskPatch }) => {
+  serve('task.update', async ({ id, patch }: { id: string; patch: TaskPatch }) => {
     const body: Record<string, unknown> = { id }
     if (patch.title !== undefined) {
       if (!patch.title.trim()) throw fail('invalid_params', 'A task needs a title.')
@@ -990,7 +998,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { task }
   })
 
-  orca.panels.handle('task.close', async ({ id }) => {
+  serve('task.close', async ({ id }) => {
     await morgen('POST', '/tasks/close', { body: { id } })
     let task: MTask
     try {
@@ -1005,7 +1013,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { task: { ...task, progress: 'completed' } }
   })
 
-  orca.panels.handle('task.reopen', async ({ id }) => {
+  serve('task.reopen', async ({ id }) => {
     await morgen('POST', '/tasks/reopen', { body: { id } })
     taskProgress(id, 'needs-action')
     const task = await readTask(id)
@@ -1013,13 +1021,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { task }
   })
 
-  orca.panels.handle('task.delete', async ({ id }) => {
+  serve('task.delete', async ({ id }) => {
     await morgen('POST', '/tasks/delete', { body: { id } })
     keepTask(null, id)
     return { ok: true as const }
   })
 
-  orca.panels.handle('busy.get', async ({ email, from, to, fresh }) => {
+  serve('busy.get', async ({ email, from, to, fresh }) => {
     const who = cleanEmails([email])[0]
     if (!who) throw fail('invalid_params', `"${email}" is not an email address.`)
     const id = `${who}|${from}|${to}`
@@ -1063,12 +1071,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     return data
   })
 
-  orca.panels.handle('people.load', async () => {
+  serve('people.load', async () => {
     const stored = await orca.storage.get(PEOPLE_KEY)
     return { people: Array.isArray(stored) ? (stored as string[]) : [] }
   })
 
-  orca.panels.handle('people.save', async ({ people }) => {
+  serve('people.save', async ({ people }) => {
     const clean = cleanEmails(people).slice(0, 8)
     await orca.storage.set(PEOPLE_KEY, clean)
     return { people: clean }
