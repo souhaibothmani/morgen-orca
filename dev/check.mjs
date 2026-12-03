@@ -100,6 +100,11 @@ await page.evaluate(() => {
 })
 await page.waitForSelector('.pop-card:has-text("Content review")')
 ok((await page.locator('.pop-card button:has-text("Join")').count()) === 1, 'a clicked reminder opens the event with Join')
+// Join asks where to open the meeting: Orca's browser here.
+await page.click('.pop-card button:has-text("Join")')
+await page.waitForSelector('.link-menu')
+await page.click('.link-menu >> text=Open in Orca')
+await page.waitForFunction(() => (window.__inOrca || []).length === 1)
 await snap('04c-reminder-opened')
 ok((await calls('notify.pending')).length >= 1, 'the panel takes the waiting target after opening it')
 await page.keyboard.press('Escape')

@@ -81,6 +81,8 @@ The key is checked with Morgen, then kept in the OS keychain (plugin storage whe
 no keychain). If you use the Morgen MCP in Claude, it is the same key as `MORGEN_API_KEY` in its
 config. Morgen's API needs a plan that includes API access; otherwise Connect says so.
 
+**Links** ask where to open: **Open in Orca** (Orca's own browser, through Orca's `orca` command line: on a Mac Orca installs it in /usr/local/bin from its Settings; on Linux the desktop app's own copy is used) or **Open in your browser**; tick **Always** to stop asking, Alt (Option) + click to choose again. Without the `orca` command, links open in your browser with a short note.
+
 ## Morgen's limits, and how the panel stays inside them
 
 Morgen allows **300 points every 15 minutes**: a list costs 10, anything else 1.

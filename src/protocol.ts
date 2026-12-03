@@ -3,6 +3,8 @@ export {}
 
 declare module 'orca' {
   interface PluginRequests {
+    /** A web link in Orca's own browser. */
+    'link.orca': { input: { url: string }; output: { ok: true } }
     /** Whether a Morgen API key is stored. */
     'auth.status': { output: AuthStatus }
     /** Checks the key against Morgen (it reads the calendars), then stores it. */

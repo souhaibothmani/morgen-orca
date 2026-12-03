@@ -1,6 +1,7 @@
 // The Morgen panel: plain DOM in Orca's sandboxed frame. It talks only to the plugin's own
 // worker (`orca.plugin.request`), which is the part that calls Morgen.
 // Screens: Connect -> Calendar (1 or 3 days) / Tasks, and the event and task pages.
+import { openLink as chooseLink } from './links.js'
 import {
   HOUR,
   MIN,
@@ -684,8 +685,14 @@ function focusSoon(key) {
   setTimeout(() => document.querySelector(`[data-k="${key}"]`)?.focus(), 0)
 }
 
+/** A web link (a meeting, a page): in Orca's browser or the computer's, as the person chooses (see links.js). */
 function openLink(url) {
-  if (/^https?:\/\//.test(url || '')) void orca.shell?.openExternal(url)
+  if (!/^https?:\/\//.test(url || '')) return
+  chooseLink(url, {
+    inOrca: (u) => request('link.orca', { url: u }),
+    outside: (u) => orca.shell?.openExternal(u),
+    onError: (text) => ((S.error = text), render())
+  })
 }
 
 // ---------- the connect screen ----------
@@ -720,7 +727,7 @@ function connectScreen() {
           'li',
           null,
           h('span', null, 'Open the Morgen developer page and sign in.'),
-          h('button', { class: 'btn', onclick: () => openLink(API_PAGE) }, icon('external'), 'Open platform.morgen.so')
+          h('button', { class: 'btn', onclick: () => void orca.shell?.openExternal(API_PAGE)?.catch?.(() => undefined) }, icon('external'), 'Open platform.morgen.so')
         ),
         h('li', null, 'Copy your API key there (create one if you have none).'),
         h(

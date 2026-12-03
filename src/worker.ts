@@ -21,7 +21,7 @@ import type {
   WeekAsk,
   WeekData
 } from './protocol'
-import { createNotifier } from './notify.ts'
+import { createNotifier, openInOrca } from './notify.ts'
 import type { NotifierOptions } from './notify.ts'
 import { COVER_MS, STATUS_AHEAD_MS, dueReminders, keepReminded, nextMeeting, remindMap, reminderNote, statusItem, weekAt } from './remind.ts'
 import type { StatusItem } from './remind.ts'
@@ -738,6 +738,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   // ---------- handlers ----------
+
+  /** A web link in Orca's own browser (the panel asked the person where to open it). */
+  serve('link.orca', async ({ url }) => {
+    await openInOrca(String(url ?? ''))
+    return { ok: true as const }
+  })
 
   serve('auth.status', () => status(orca))
 

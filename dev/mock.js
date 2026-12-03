@@ -94,6 +94,7 @@ const robinBusy = [
 ]
 window.__calls = []
 const answers = {
+  'link.orca': ({ url }) => ((window.__inOrca = (window.__inOrca || []).concat([url])), { ok: true }),
   'auth.status': () => ({ connected, storedIn: connected ? 'keychain' : null }),
   'auth.connect': ({ key }) => {
     if (key !== 'good-key') throw Object.assign(new Error('Morgen refused the API key (401). Connect again.'), { code: 'not_permitted' })
