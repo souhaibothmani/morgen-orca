@@ -1541,12 +1541,12 @@ async function guarded(d, work) {
   }
 }
 
-/** Creates the event of a draft (card or page). True when it was created. */
 /** Why a draft cannot be saved, or null. (An end before the start is no problem: it runs past midnight.) */
 function draftProblem(d) {
   return calsById().get(d.calendarId) ? null : 'Pick a calendar: this one is no longer in Morgen.'
 }
 
+/** Creates the event of a draft (card or page). True when it was created. */
 function createEvent(d) {
   const problem = draftProblem(d)
   if (problem) {
@@ -1918,7 +1918,8 @@ function taskFields(d, set) {
   const slot = formatDuration(span.endMs - span.startMs)
   // All day has no slot: no estimate unless one is picked (what taskInput sends).
   const estimate = d.estimate || (d.allDay ? '' : slot)
-  const estimates = ['', ...(ESTIMATES.includes(estimate) || !estimate ? ESTIMATES : [...ESTIMATES, estimate])]
+  // "None" only all day: a planned task's estimate is its slot unless another is picked.
+  const estimates = [...(d.allDay ? [''] : []), ...(ESTIMATES.includes(estimate) || !estimate ? ESTIMATES : [...ESTIMATES, estimate])]
   return [
     h('span', null, 'all-day'),
     h('span', null, h('input', { type: 'checkbox', 'aria-label': 'All day', checked: d.allDay, onchange: (e) => set({ allDay: e.target.checked }) })),
