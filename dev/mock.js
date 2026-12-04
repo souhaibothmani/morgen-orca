@@ -41,6 +41,7 @@ const ev = (cal, title, d, start, duration, x = {}) => ({
   duration,
   allDay: false,
   description: '',
+  uid: null,
   location: '',
   locationKey: null,
   descriptionLocked: false,
@@ -66,6 +67,11 @@ let events = [
   ev('c-home', 'Headshot', 0, '10:30', 'PT1H'),
   ev('c-side', 'Call with the accountant', 0, '16:30', 'PT45M'),
   ev('c-work', 'Write the plan', 0, '14:00', 'PT1H', { taskId: 'k3', progress: 'needs-action' }),
+  // The same meeting in two of your calendars (same UID): shown once.
+  ev('c-home', 'Team sync', 1, '16:00', 'PT1H', { uid: 'same-meeting@example.com' }),
+  ev('c-side', 'Team sync', 1, '16:00', 'PT1H', { uid: 'same-meeting@example.com' }),
+  // An invitation not answered yet: dashed.
+  ev('c-work', 'Partner call', 1, '18:00', 'PT1H', { participants: [{ ...p('robin.vale@acme.com'), organizer: true }, { ...me, organizer: false, status: 'needs-action' }] }),
   ev('c-work', 'Coffee walk', 1, '08:00', 'PT1H', { participants: [me, p('robin.vale@acme.com', 'declined')] }),
   ev('c-work', '2027 strategy', 1, '09:15', 'PT1H45M'),
   ev('c-work', 'Lunch', 1, '12:30', 'PT30M', { free: true }),

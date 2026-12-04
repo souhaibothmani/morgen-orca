@@ -552,3 +552,18 @@ test('task.plan makes the task, then an event in the chosen calendar that carrie
   assert.equal(half.event, null)
   assert.match(half.error, /task is made, but not put in the calendar/)
 })
+
+test('ticking a planned task ticks its session too (Morgen leaves it open)', async () => {
+  const o = await connected()
+  const session = { id: 's1', accountId: A1, calendarId: C1 }
+  await o.ask('task.close', { id: 'k1', session })
+  const up = calls.find((c) => c.path === '/events/update')
+  assert.deepEqual(up.body, { accountId: A1, calendarId: C1, id: 's1', 'morgen.so:metadata': { progress: 'completed' } })
+  calls.length = 0
+  await o.ask('task.reopen', { id: 'k1', session })
+  assert.deepEqual(calls.find((c) => c.path === '/events/update').body['morgen.so:metadata'], { progress: 'needs-action' })
+  calls.length = 0
+  morgen.fail['/events/update'] = { status: 500, message: 'down' }
+  const closed = await o.ask('task.close', { id: 'k1', session })
+  assert.equal(closed.task.progress, 'completed', 'a session that fails does not undo the task')
+})

@@ -14,9 +14,14 @@ view, with your Morgen tasks.
     day, not planned in the calendar. **Find a time and more** opens the whole page. Double-click the all-day row for an
     all-day event, or use **+ → New event**.
   - **Move**: drag an event up or down (15-min steps), or sideways to another day in 3D. Drag its
-    bottom edge to change its length. All-day events and tasks move by dragging them to another
+    bottom edge to change its length, or its top edge to change its start (a grip shows on
+    hover). All-day events and tasks move by dragging them to another
     day in the all-day row. A repeating event asks: only this one, this and following, or all.
-  - **Look at an event**: a click opens a card, like Morgen's: calendar, title, description (long
+    - The same meeting in two of your calendars shows once, as in Morgen. An invitation you have
+    not answered yet is dashed.
+  - The circle on a task planned in the calendar ticks the task and that session (Morgen does
+    not tick the session by itself).
+- **Look at an event**: a click opens a card, like Morgen's: calendar, title, description (long
     ones fold, links open in the browser), attendees with their answer (expand for the list),
     start, end, time zone, repeat, location, video call with **Join**, reminder, busy or free.
     When you are invited, **Decline / Maybe / Accept** answer the organizer. Only **More**, at

@@ -206,6 +206,7 @@ type RawParticipant = {
 
 type RawEvent = {
   id: string
+  uid?: string
   accountId: string
   calendarId: string
   title?: string
@@ -266,6 +267,7 @@ export function toEvent(raw: RawEvent): MEvent {
     duration: raw.duration ?? 'PT0M',
     allDay: !!raw.showWithoutTime,
     description: description.slice(0, MAX_DESCRIPTION),
+    uid: raw.uid ?? null,
     descriptionLocked: description.length > MAX_DESCRIPTION || description !== (raw.description ?? ''),
     location: located?.[1].name ?? '',
     locationKey: located?.[0] ?? null,
@@ -1027,8 +1029,25 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { task }
   })
 
-  serve('task.close', async ({ id }) => {
+  /**
+   * The calendar session a tick was on follows the task: Morgen leaves it at needs-action when the
+   * task closes (verified live), and the panel would show it open again on the next read.
+   * Best effort: the task itself is what was asked.
+   */
+  async function tickSession(session: EventRef | undefined, progress: string): Promise<void> {
+    if (!session?.id) return
+    try {
+      await morgen('POST', '/events/update', {
+        body: { accountId: session.accountId, calendarId: session.calendarId, id: session.id, 'morgen.so:metadata': { progress } }
+      })
+    } catch (error) {
+      orca.log(`session not ticked: ${(error as Error).message}`)
+    }
+  }
+
+  serve('task.close', async ({ id, session }) => {
     await morgen('POST', '/tasks/close', { body: { id } })
+    await tickSession(session, 'completed')
     let task: MTask
     try {
       task = await readTask(id)
@@ -1042,8 +1061,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { task: { ...task, progress: 'completed' } }
   })
 
-  serve('task.reopen', async ({ id }) => {
+  serve('task.reopen', async ({ id, session }) => {
     await morgen('POST', '/tasks/reopen', { body: { id } })
+    await tickSession(session, 'needs-action')
     taskProgress(id, 'needs-action')
     const task = await readTask(id)
     keepTask(task)

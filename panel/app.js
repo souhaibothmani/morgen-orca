@@ -205,7 +205,28 @@ function allEvents(weeks = Object.keys(S.weeks)) {
 
 function visibleEvents() {
   const off = hidden()
-  return allEvents(weeksFor(S.view.start, S.view.days)).filter((ev) => !off.has(ev.calendarId))
+  return onePerMeeting(allEvents(weeksFor(S.view.start, S.view.days)).filter((ev) => !off.has(ev.calendarId)))
+}
+
+/**
+ * The same meeting in two of your calendars (same iCalendar UID, same start) shows once, as Morgen
+ * shows it: the copy you organize, else the one in the calendar listed first.
+ */
+function onePerMeeting(events) {
+  const order = new Map((S.cals?.calendars ?? []).map((c, i) => [c.id, i]))
+  const rank = (ev) => (ev.participants.some((p) => p.self && p.organizer) ? -1 : 0) * 1000 + (order.get(ev.calendarId) ?? 999)
+  const best = new Map()
+  const out = []
+  for (const ev of events) {
+    if (!ev.uid) {
+      out.push(ev)
+      continue
+    }
+    const key = `${ev.uid}|${ev.start}|${ev.timeZone}`
+    const kept = best.get(key)
+    if (!kept || rank(ev) < rank(kept)) best.set(key, ev)
+  }
+  return [...out, ...best.values()]
 }
 
 // ---------- worker calls ----------
@@ -507,13 +528,20 @@ function findTask(id) {
 }
 
 /** Ticks or unticks a task; an event that is a scheduled task ticks its task. */
+/** A task's session in the calendar shows done when it, or its task, is done. */
+function sessionDone(ev) {
+  const task = findTask(ev.taskId)
+  return ev.progress === 'completed' || (!!task && isDone(task))
+}
+
 async function toggleTask(id, eventOf) {
   const task = findTask(id)
-  const wasDone = task ? isDone(task) : eventOf?.progress === 'completed'
+  const wasDone = eventOf ? sessionDone(eventOf) : !!task && isDone(task)
   if (task) keepTask({ ...task, progress: wasDone ? 'needs-action' : 'completed' })
   if (eventOf) placeEvent({ ...eventOf, progress: wasDone ? 'needs-action' : 'completed' })
   render()
-  const answer = await run(() => request(wasDone ? 'task.reopen' : 'task.close', { id }))
+  const session = eventOf ? { id: eventOf.id, accountId: eventOf.accountId, calendarId: eventOf.calendarId } : undefined
+  const answer = await run(() => request(wasDone ? 'task.reopen' : 'task.close', { id, session }))
   if (!answer) {
     if (task) keepTask(task)
     if (eventOf) placeEvent(eventOf)
@@ -1002,6 +1030,8 @@ function canWrite(ev) {
 }
 
 const declined = (ev) => ev.participants.some((p) => p.self && p.status === 'declined')
+/** An invitation you have not answered yet: drawn dashed, as Morgen does. */
+const unanswered = (ev) => ev.participants.some((p) => p.self && !p.organizer && p.status === 'needs-action')
 
 function calendarView() {
   const days = shownDays()
@@ -1177,11 +1207,11 @@ function eventBlock(item, day) {
   const writable = canWrite(ev)
   const short = height < 30
   const mid = !short && height < 46
-  const taskDone = ev.taskId && ev.progress === 'completed'
+  const taskDone = ev.taskId && sessionDone(ev)
   const el = h(
     'div',
     {
-      class: 'ev' + (isTmp(ev.id) ? ' saving' : '') + (declined(ev) ? ' declined' : '') + (ev.free ? ' free' : '') + (short ? ' short' : '') + (mid ? ' mid' : '') + (taskDone ? ' done' : '') + (writable ? '' : ' locked'),
+      class: 'ev' + (isTmp(ev.id) ? ' saving' : '') + (declined(ev) ? ' declined' : '') + (unanswered(ev) ? ' unanswered' : '') + (ev.free ? ' free' : '') + (short ? ' short' : '') + (mid ? ' mid' : '') + (taskDone ? ' done' : '') + (writable ? '' : ' locked'),
       style: {
         top: top + 'px',
         height: height + 'px',
@@ -1204,7 +1234,9 @@ function eventBlock(item, day) {
       short ? h('span', { class: 'ev-time inline-time' }, hhmm(item.span.startMs)) : null
     ),
     short ? null : h('div', { class: 'ev-time' }, `${hhmm(item.span.startMs)} – ${hhmm(item.span.endMs)}`),
-    writable && !short ? h('div', { class: 'ev-resize' }) : null
+    // Drag the bottom edge to make it longer or shorter, the top edge to move its start.
+    writable ? h('div', { class: 'ev-resize top' }) : null,
+    writable ? h('div', { class: 'ev-resize' }) : null
   )
   return el
 }
@@ -1233,10 +1265,10 @@ function startEventDrag(e, ev, item) {
   if (e.button !== 0) return
   e.preventDefault()
   const el = e.currentTarget
-  const resize = e.target.classList.contains('ev-resize')
+  const resize = e.target.classList.contains('ev-resize') ? (e.target.classList.contains('top') ? 'resize-top' : 'resize') : null
   const days = shownDays()
   const startDay = days.indexOf(dayKey(item.from))
-  drag = { kind: resize ? 'resize' : 'move', ev, el, x: e.clientX, y: e.clientY, moved: false, startDay, dayDelta: 0, minutes: 0, item }
+  drag = { kind: resize || 'move', ev, el, x: e.clientX, y: e.clientY, moved: false, startDay, dayDelta: 0, minutes: 0, item }
   el.setPointerCapture(e.pointerId)
   const label = el.querySelector('.ev-time')
   const onMove = (m) => {
@@ -1253,6 +1285,14 @@ function startEventDrag(e, ev, item) {
       el.style.transform = `translate(${drag.dayDelta * colWidth}px, ${(drag.minutes / 60) * HOUR_PX}px)`
       const s = shiftDays(item.span.startMs, drag.dayDelta) + drag.minutes * MIN
       if (label) label.textContent = `${hhmm(s)} – ${hhmm(s + item.span.endMs - item.span.startMs)}`
+    } else if (drag.kind === 'resize-top') {
+      // The start moves, the end stays; at least one 15-minute step remains.
+      const total = Math.round((item.span.endMs - item.span.startMs) / MIN)
+      const shift = Math.min(snapMinutes(dy), total - SNAP)
+      drag.minutes = shift
+      el.style.transform = `translateY(${(shift / 60) * HOUR_PX}px)`
+      el.style.height = Math.max(16, ((total - shift) / 60) * HOUR_PX - 1) + 'px'
+      if (label) label.textContent = `${hhmm(item.span.startMs + shift * MIN)} – ${hhmm(item.span.endMs)}`
     } else {
       const length = Math.max(SNAP, Math.round((item.span.endMs - item.span.startMs) / MIN) + snapMinutes(dy))
       drag.minutes = length
@@ -1274,6 +1314,9 @@ function startEventDrag(e, ev, item) {
     if (d.kind === 'move') {
       if (!d.minutes && !d.dayDelta) return render()
       void moveEvent(ev, { days: d.dayDelta, minutes: d.minutes })
+    } else if (d.kind === 'resize-top') {
+      if (!d.minutes) return render()
+      void moveEvent(ev, { minutes: d.minutes, length: item.span.endMs - item.span.startMs - d.minutes * MIN })
     } else {
       const length = d.minutes * MIN
       if (length === item.span.endMs - item.span.startMs) return render()

@@ -36,8 +36,9 @@ declare module 'orca' {
     /** A new task, planned in a calendar at a time (an event that carries its taskId). */
     'task.plan': { input: { task: TaskDraft; event: Omit<EventDraft, 'title' | 'taskId'> & { title?: string } }; output: { task: MTask; event: MEvent | null; error?: string } }
     'task.update': { input: { id: string; patch: TaskPatch }; output: { task: MTask } }
-    'task.close': { input: { id: string }; output: { task: MTask } }
-    'task.reopen': { input: { id: string }; output: { task: MTask } }
+    /** `session`: the calendar event the tick was on; Morgen does not tick it with the task (verified live), so it is ticked too. */
+    'task.close': { input: { id: string; session?: EventRef }; output: { task: MTask } }
+    'task.reopen': { input: { id: string; session?: EventRef }; output: { task: MTask } }
     'task.delete': { input: { id: string }; output: { ok: true } }
     /** Someone else's events between `from` and `to` (UTC ISO), read through one of your Google accounts. */
     'busy.get': { input: { email: string; from: string; to: string; fresh?: boolean }; output: BusyData }
@@ -129,6 +130,8 @@ export type MEvent = {
   duration: string
   allDay: boolean
   description: string
+  /** The provider's iCalendar UID: the same meeting in two of your calendars has the same one. */
+  uid: string | null
   /** Cut, or turned from HTML into text: saving it would lose part of it, so it is read-only here. */
   descriptionLocked: boolean
   location: string

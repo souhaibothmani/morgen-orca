@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "morgen-orca",
   "name": "Morgen",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Morgen in the Orca sidebar: your calendars in a 1-day or 3-day view, events, tasks, invites and availability.",
   "engines": {
     "orca": ">=1.4.274"

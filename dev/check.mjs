@@ -61,6 +61,9 @@ const label = await page.textContent('.range')
 await page.click('button:has-text("Today")')
 ok(label !== (await page.textContent('.range')), 'next and today move the range')
 
+ok((await page.locator('.ev:has-text("Team sync")').count()) === 1, 'one meeting in two calendars shows once')
+ok((await page.locator('.ev.unanswered:has-text("Partner call")').count()) === 1, 'an unanswered invitation is dashed')
+
 // overlapping events share the width
 await page.waitForTimeout(200)
 const kf = await box('.ev:has-text("Design review")')
@@ -310,6 +313,20 @@ await page.waitForTimeout(200)
 const upd3 = (await calls('event.update'))[0]
 ok(upd3 && upd3.patch.duration === 'PT2H' && upd3.mode === 'single', 'resize a repeating event: 1h30 → 2h, only this one')
 
+// top edge: the start moves, the end stays
+await clearCalls()
+await page.waitForFunction(() => !document.querySelector('.icon-btn.spin'))
+const sync2 = await box('.ev:has-text("Weekly engineering sync")')
+await page.mouse.move(sync2.x + 30, sync2.y + 2)
+await page.mouse.down()
+await page.mouse.move(sync2.x + 30, sync2.y + 2 - 24, { steps: 4 })
+await page.mouse.up()
+await page.waitForSelector('text=Only this event')
+await page.click('text=Only this event')
+await page.waitForTimeout(200)
+const top = (await calls('event.update'))[0]
+ok(top && top.patch.start.endsWith('T10:30:00') && top.patch.duration === 'PT2H30M', 'top edge: starts 30 min earlier, same end: ' + top?.patch.start + ' ' + top?.patch.duration)
+
 // a click (no drag) opens the card; only More opens the page
 await page.click('.ev:has-text("Weekly engineering sync") .ev-title')
 await page.waitForSelector('.pop-card')
@@ -425,6 +442,8 @@ await page.evaluate(() => (document.querySelector('[data-k="grid"]').scrollTop =
 await page.click('.ev:has-text("Write the plan") .tick')
 await page.waitForTimeout(150)
 ok((await calls('task.close'))[0]?.id === 'k3', 'tick on a scheduled task event closes the task')
+ok((await calls('task.close'))[0]?.session?.calendarId === 'c-work', 'and ticks its session in the calendar')
+ok((await page.locator('.ev:has-text("Write the plan") .tick.on').count()) === 1, 'the session shows done')
 
 await page.click('.tabs button:has-text("Tasks")')
 await page.waitForSelector('.task-row')
