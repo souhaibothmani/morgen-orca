@@ -2,7 +2,7 @@
 // node --experimental-strip-types --test test/
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import activate, { cleanKey, createBody, htmlToText, personCalendarId, repeatRule, toCals, updateBody, useNotifyOptions, useReminders } from '../src/worker.ts'
+import activate, { cleanKey, createBody, deactivate, htmlToText, personCalendarId, repeatRule, toCals, updateBody, useNotifyOptions, useReminders } from '../src/worker.ts'
 
 // Reminders run only where a test asks for them (test/remind.test.mjs).
 useReminders(false)
@@ -18,7 +18,8 @@ let morgen
 
 function fakeMorgen() {
   calls = []
-  morgen = { remaining: 290, tasks: [{ id: 'k1', title: 'Write plugin', due: '2026-12-02T23:59:59', progress: 'needs-action', priority: 1 }], fail: {} }
+  // `key`: the one key Morgen takes (another one gets 401).
+  morgen = { key: 'good', remaining: 290, tasks: [{ id: 'k1', title: 'Write plugin', due: '2026-12-02T23:59:59', progress: 'needs-action', priority: 1 }], fail: {} }
   globalThis.fetch = async (url, init = {}) => {
     const u = new URL(String(url))
     const path = u.pathname.replace('/v3', '')
@@ -26,7 +27,7 @@ function fakeMorgen() {
     calls.push({ method: init.method, path, query: Object.fromEntries(u.searchParams), body, auth: init.headers.Authorization })
     const headers = { 'Content-Type': 'application/json', 'RateLimit-Remaining': String(morgen.remaining), 'RateLimit-Reset': '600' }
     const json = (v, status = 200) => new Response(JSON.stringify(v), { status, headers })
-    if (init.headers.Authorization !== 'ApiKey good') return json({ message: 'Unauthorized', status: 401 }, 401)
+    if (init.headers.Authorization !== `ApiKey ${morgen.key}`) return json({ message: 'Unauthorized', status: 401 }, 401)
     if (morgen.fail[path]) return json({ message: morgen.fail[path].message, status: morgen.fail[path].status }, morgen.fail[path].status)
     if (path === '/calendars/list')
       return json({
@@ -90,20 +91,22 @@ function fakeOrca({ keychain = true, storage: shared, secrets: sharedSecrets } =
   const storage = shared ?? new Map()
   const secrets = sharedSecrets ?? new Map()
   const posts = []
+  /** How often the key was read from the keychain or storage. */
+  const reads = { count: 0 }
   const orca = {
     host: { call: async (name) => (name === 'secrets.protection' ? { status: keychain ? 'os-keyring' : 'unavailable' } : null) },
     panels: { handle: (name, fn) => ((handlers[name] = fn), { dispose() {} }), post: (event, payload) => posts.push({ event, payload }) },
     storage: {
-      get: async (k) => (storage.has(k) ? structuredClone(storage.get(k)) : null),
+      get: async (k) => (k === 'morgen.key' && reads.count++, storage.has(k) ? structuredClone(storage.get(k)) : null),
       set: async (k, v) => void storage.set(k, structuredClone(v)),
       delete: async (k) => void storage.delete(k)
     },
-    secrets: { get: async (k) => secrets.get(k) ?? null, set: async (k, v) => void secrets.set(k, v), delete: async (k) => void secrets.delete(k) },
+    secrets: { get: async (k) => (reads.count++, secrets.get(k) ?? null), set: async (k, v) => void secrets.set(k, v), delete: async (k) => void secrets.delete(k) },
     log: () => {}
   }
   activate(orca)
   const ask = (name, input) => handlers[name](input ?? {}, { panel: { id: 'p' }, signal: new AbortController().signal })
-  return { ask, storage, secrets, posts }
+  return { ask, storage, secrets, posts, reads }
 }
 
 const week = { week: '2026-11-30', from: '2026-11-29T23:00:00Z', to: '2026-12-06T23:00:00Z' }
@@ -132,6 +135,8 @@ test('without a keychain the key goes to storage; disconnect forgets everything'
   const o = await connected({ keychain: false })
   assert.equal(o.storage.get('morgen.key'), 'good')
   await o.ask('events.week', { ...week, accounts: [A1] })
+  // Weeks are written a moment after a change, and at once when the worker stops.
+  await deactivate()
   assert.ok(o.storage.get('morgen.weeks')?.length)
   const status = await o.ask('auth.disconnect')
   assert.deepEqual(status, { connected: false, storedIn: null })
@@ -184,7 +189,7 @@ test('one account failing keeps the others and says why', async () => {
 
 test('a refused key mid-way tells the panels to show Connect', async () => {
   const o = await connected()
-  o.secrets.set('morgen.key', 'revoked')
+  morgen.key = 'revoked'
   await assert.rejects(o.ask('events.week', { ...week, accounts: [A1] }), (e) => e.code === 'not_permitted')
   assert.deepEqual(o.posts.at(-1), { event: 'auth.changed', payload: { connected: false, storedIn: null } })
 })
@@ -566,4 +571,99 @@ test('ticking a planned task ticks its session too (Morgen leaves it open)', asy
   morgen.fail['/events/update'] = { status: 500, message: 'down' }
   const closed = await o.ask('task.close', { id: 'k1', session })
   assert.equal(closed.task.progress, 'completed', 'a session that fails does not undo the task')
+})
+
+test('the key is read once and kept in memory; a 401 forgets it, disconnect clears it', async () => {
+  const o = await connected()
+  o.reads.count = 0
+  await o.ask('events.week', { ...week, accounts: [A1] })
+  await o.ask('tasks.load')
+  await o.ask('events.week', { ...week, accounts: [A2], fresh: true })
+  assert.equal(o.reads.count, 0, 'no keychain read per Morgen call')
+  // Morgen stops taking the key: the panels show Connect and the kept key is dropped.
+  morgen.key = 'other'
+  await assert.rejects(o.ask('events.week', { ...week, accounts: [A1], fresh: true }), (e) => e.code === 'not_permitted')
+  assert.deepEqual(o.posts.at(-1), { event: 'auth.changed', payload: { connected: false, storedIn: null } })
+  // The next call reads the store again (here another key was put there).
+  o.secrets.set('morgen.key', 'other')
+  calls.length = 0
+  await o.ask('events.week', { ...week, accounts: [A1], fresh: true })
+  assert.equal(calls[0].auth, 'ApiKey other')
+  assert.equal(o.reads.count, 1)
+  await o.ask('auth.disconnect')
+  await assert.rejects(o.ask('tasks.load', { fresh: true }), (e) => e.code === 'not_permitted' && /Not connected/.test(e.message))
+})
+
+test('events.week: the copy the panel shows answers {same: true}; a change sends it again', async () => {
+  const o = await connected()
+  const first = await o.ask('events.week', { ...week, accounts: [A1, A2] })
+  assert.equal(typeof first.stamp, 'string')
+  calls.length = 0
+  const same = await o.ask('events.week', { ...week, accounts: [A1, A2], have: first.stamp })
+  assert.deepEqual(same, { week: week.week, same: true, remaining: 290 })
+  assert.equal(calls.length, 0)
+  // Other accounts: another copy.
+  const one = await o.ask('events.week', { ...week, accounts: [A1], have: first.stamp })
+  assert.equal(one.same, undefined)
+  assert.equal(one.events.length, 1)
+  await o.ask('event.create', { accountId: A1, calendarId: C1, title: 'New one', start: '2026-12-03T14:00:00', timeZone: 'Europe/Brussels', duration: 'PT1H', allDay: false })
+  const changed = await o.ask('events.week', { ...week, accounts: [A1, A2], have: first.stamp })
+  assert.equal(changed.same, undefined)
+  assert.ok(changed.events.some((e) => e.title === 'New one'))
+  assert.notEqual(changed.stamp, first.stamp)
+  // An account that failed is never "the same": the panel must see why.
+  morgen.fail.a2 = true
+  const failed = await o.ask('events.week', { ...week, accounts: [A1, A2], fresh: true })
+  const again = await o.ask('events.week', { ...week, accounts: [A1, A2], fresh: true, have: failed.stamp })
+  assert.equal(again.same, undefined)
+  assert.match(again.errors[A2], /500: boom/)
+})
+
+test('panel.boot: auth, people, calendars, the weeks asked and tasks in one call', async () => {
+  const off = fakeOrca()
+  assert.deepEqual(await off.ask('panel.boot', { weeks: [week] }), { auth: { connected: false, storedIn: null }, people: [], cals: null, weeks: [], tasks: null })
+  const o = await connected()
+  await o.ask('people.save', { people: ['robin@acme.com'] })
+  const boot = await o.ask('panel.boot', { weeks: [{ week: week.week, from: week.from, to: week.to }] })
+  assert.deepEqual(boot.auth, { connected: true, storedIn: 'keychain' })
+  assert.deepEqual(boot.people, ['robin@acme.com'])
+  assert.deepEqual(boot.cals.hidden, ['hol'])
+  assert.equal(boot.cals.remind[C1], true)
+  assert.equal(boot.weeks.length, 1)
+  assert.equal(boot.weeks[0].week, week.week)
+  assert.equal(boot.weeks[0].events.length, 2, 'both shown accounts')
+  assert.equal(boot.tasks.tasks[0].id, 'k1')
+  // Calendars came with connect: one list per account and one for the tasks.
+  assert.deepEqual(calls.map((c) => c.path).sort(), ['/events/list', '/events/list', '/tasks/list'])
+  // The same as asking one by one.
+  const alone = await o.ask('events.week', { ...week, accounts: [A1, A2] })
+  assert.equal(alone.stamp, boot.weeks[0].stamp)
+})
+
+test('at most 12 weeks are kept in memory: the one not asked for longest goes first', async () => {
+  const o = await connected()
+  const far = (i) => {
+    const monday = new Date(Date.UTC(2027, 2, 1 + 7 * i))
+    const next = new Date(monday.getTime() + 7 * 86_400_000)
+    return { week: monday.toISOString().slice(0, 10), from: monday.toISOString().slice(0, 19) + 'Z', to: next.toISOString().slice(0, 19) + 'Z', accounts: [A1] }
+  }
+  for (let i = 0; i < 12; i++) await o.ask('events.week', far(i))
+  // Week 0 is asked again: now week 1 is the oldest used.
+  await o.ask('events.week', far(0))
+  await o.ask('events.week', far(12))
+  calls.length = 0
+  await o.ask('events.week', far(0))
+  await o.ask('events.week', far(12))
+  assert.equal(calls.length, 0, 'still kept')
+  await o.ask('events.week', far(1))
+  assert.equal(calls.length, 1, 'dropped, read again')
+})
+
+test('no key found is not kept: a key put in the store later is used', async () => {
+  const o = fakeOrca()
+  await assert.rejects(o.ask('tasks.load'), (e) => e.code === 'not_permitted')
+  // The keychain was not ready at the first read; now it has the key.
+  o.secrets.set('morgen.key', 'good')
+  const data = await o.ask('tasks.load')
+  assert.equal(data.tasks[0].id, 'k1')
 })

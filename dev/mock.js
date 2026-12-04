@@ -158,6 +158,18 @@ const answers = {
     throw Object.assign(new Error(`Cannot see ${email}'s calendar from sam@acme.com. They must share it (at least free/busy) with that account.`), { code: 'action_failed' })
   },
   'people.load': () => ({ people }),
+  // As the worker: the weeks asked for the accounts with a calendar shown.
+  'panel.boot': ({ weeks }) => {
+    if (!connected) return { auth: { connected, storedIn: null }, people: [], cals: null, weeks: [], tasks: null }
+    const accounts = [...new Set(cals.filter((c) => !hidden.includes(c.id)).map((c) => c.accountId))]
+    return {
+      auth: answers['auth.status'](),
+      people,
+      cals: answers['cals.load'](),
+      weeks: accounts.length ? weeks.map((w) => answers['events.week']({ week: w.week, accounts })) : [],
+      tasks: answers['tasks.load']()
+    }
+  },
   'people.save': (x) => ((people = x.people), { people })
 }
 const handlers = {}

@@ -487,6 +487,34 @@ await page.click('[aria-label="Delete task"]')
 await page.waitForTimeout(150)
 ok((await calls('task.delete'))[0]?.id === 'k5', 'delete asks twice then deletes')
 
+// ---------- the start: the snapshot at once, then one worker call ----------
+await page.addInitScript(() => {
+  if (location.hash.includes('slowboot')) window.__slow = 'panel.boot'
+})
+await page.goto(url)
+await page.click('.tabs button:has-text("Calendar")')
+await page.waitForSelector('.grid .ev')
+// The snapshot is written a moment after a load.
+await page.waitForTimeout(1300)
+ok(await page.evaluate(() => !!localStorage.getItem('morgen.snapshot')), 'a snapshot is kept after a load')
+await page.goto(url + '#slowboot')
+await page.waitForSelector('.grid .ev', { timeout: 600 })
+ok(!(await page.isVisible('text=Loading…')), 'the snapshot draws the calendar before the worker answers')
+await page.waitForTimeout(1200)
+const started = await page.evaluate(() => window.__calls.map((c) => c.name))
+// A poll may ask for the weeks after the start (the worker answers in a word); nothing before.
+ok(started[0] === 'panel.boot' && started.filter((n) => n === 'panel.boot').length === 1 && !started.some((n) => ['auth.status', 'people.load', 'cals.load', 'tasks.load'].includes(n)), 'one panel.boot call at start: ' + started.join(','))
+await page.evaluate(() => (window.__slow = 'events.week'))
+await page.click('[aria-label="Refresh"]')
+await page.waitForTimeout(150)
+ok((await page.locator('[aria-label="Refresh"].spin').count()) === 1, 'the refresh button turns while a load is on its way')
+await page.waitForTimeout(1000)
+ok((await page.locator('[aria-label="Refresh"].spin').count()) === 0, 'and stops when it lands')
+await page.evaluate(() => (window.__slow = null))
+await page.evaluate(() => window.__emit('auth.changed', { connected: false, storedIn: null }))
+await page.waitForSelector('text=Connect Morgen')
+ok(await page.evaluate(() => localStorage.getItem('morgen.snapshot') === null), 'disconnected: the snapshot is gone')
+
 // ---------- light theme ----------
 await page.goto(url + '?light#light-people')
 await page.click('.tabs button:has-text("Calendar")')

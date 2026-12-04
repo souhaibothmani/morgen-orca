@@ -206,8 +206,23 @@ export function dueLabel(task, today) {
 
 // ---------- events on the grid ----------
 
-/** Where an event sits in time: all-day ones on whole local days. */
+/**
+ * Spans worked out once per event object: every redraw asks for each event many times. Safe because
+ * an event is never changed in place (a change makes a new object: `{ ...ev, ...timing }`).
+ */
+const spans = new WeakMap()
+
+/** Where an event sits in time: all-day ones on whole local days. The answer is shared: do not change it. */
 export function spanOf(ev) {
+  let span = spans.get(ev)
+  if (!span) {
+    span = spanNow(ev)
+    spans.set(ev, span)
+  }
+  return span
+}
+
+function spanNow(ev) {
   const dur = parseDuration(ev.duration)
   if (ev.allDay) {
     const first = ev.start.slice(0, 10)

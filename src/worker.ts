@@ -19,7 +19,8 @@ import type {
   TaskDraft,
   TaskPatch,
   WeekAsk,
-  WeekData
+  WeekData,
+  WeekSame
 } from './protocol'
 import { createNotifier, openInOrca } from './notify.ts'
 import type { NotifierOptions } from './notify.ts'
@@ -52,8 +53,10 @@ const TASKS_MS = 60_000
 const MAX_TASKS = 100
 /** Calendars change rarely: read them again after this. */
 const CALS_MS = 6 * 60 * 60_000
-/** Weeks kept in storage, so a start shows the last ones at once. */
+/** Weeks kept in storage, so a start shows the last ones at once; also the most kept in memory. */
 const KEEP_WEEKS = 12
+/** Changes to kept weeks come in bursts (two accounts, a tick in every account): one write each burst. */
+const PERSIST_MS = 1_500
 /**
  * Morgen allows 300 points in 15 minutes; a list costs 10, anything else 1. Under this many points
  * left, a week that is only old (not asked `fresh`) keeps its copy instead of costing more.
@@ -476,7 +479,8 @@ export function cleanKey(value: string): string {
 
 // ---------- weeks of events ----------
 
-type WeekEntry = { week: string; accountId: string; from: string; to: string; events: MEvent[]; loadedAt: number }
+/** `rev`: the number of the last change made to it here (see `change`), so a panel copy can be compared. */
+type WeekEntry = { week: string; accountId: string; from: string; to: string; events: MEvent[]; loadedAt: number; rev?: number }
 
 function isEntry(v: unknown): v is WeekEntry {
   const e = v as WeekEntry
@@ -497,11 +501,12 @@ function unref(handle: unknown): void {
   ;(handle as { unref?: () => void } | null)?.unref?.()
 }
 
-let stopWorker: (() => void) | null = null
-/** Orca awaits it before the worker stops: the reminder timer and waiting notifications end with it. */
-export function deactivate(): void {
-  stopWorker?.()
+let stopWorker: (() => Promise<void>) | null = null
+/** Orca awaits it before the worker stops: the reminder timer and waiting notifications end with it, and the weeks not written yet are written. */
+export async function deactivate(): Promise<void> {
+  const stop = stopWorker
   stopWorker = null
+  await stop?.()
 }
 
 /** Tests keep notifications off alerter, also on a Mac that has it. */
@@ -534,8 +539,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   const auto = autoReminders
   const notifier = createNotifier(orca as unknown as Parameters<typeof createNotifier>[0], 'morgen-orca', new URL('../assets/notify.png', import.meta.url), testNotify ?? {})
   const budget: Budget = { remaining: null, resetAt: 0 }
+  /** New for each start of the worker: a panel copy from an earlier start never looks the same. */
+  const life = Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
   let cals: CalData | null = null
   const weeks = new Map<string, WeekEntry>()
+  /** Week -> when it was last asked, so the cap on kept weeks drops the one not used for longest. */
+  const usedAt = new Map<string, number>()
   let tasks: TaskData | null = null
   const busy = new Map<string, BusyData & { refused?: string }>()
   /** Grows on connect and disconnect: an answer for the old key must not be kept. */
@@ -573,9 +582,34 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   let writing: Promise<unknown> = Promise.resolve()
-  function persistWeeks(): void {
+  let weeksTimer: ReturnType<typeof setTimeout> | null = null
+  /** Writes the kept weeks after PERSIST_MS without a new change; `now` writes at once. */
+  function persistWeeks(now = false): void {
+    if (weeksTimer !== null) clearTimeout(weeksTimer)
+    weeksTimer = null
+    if (!now) {
+      weeksTimer = setTimeout(() => persistWeeks(true), PERSIST_MS)
+      unref(weeksTimer)
+      return
+    }
     const keep = [...weeks.values()].sort((a, b) => b.loadedAt - a.loadedAt).slice(0, KEEP_WEEKS)
     writing = writing.then(() => orca.storage.set(WEEKS_KEY, keep as never)).catch((e) => orca.log(`weeks not kept: ${(e as Error).message}`))
+  }
+
+  /**
+   * At most KEEP_WEEKS weeks in memory: the ones not asked for longest go first. The weeks the
+   * reminders and the status bar need stay (the weeks on screen are the ones asked last).
+   */
+  function trimWeeks(): void {
+    const all = new Set([...weeks.values()].map((e) => e.week))
+    if (all.size <= KEEP_WEEKS) return
+    const t = Date.now()
+    const needed = new Set([weekAt(t), weekAt(t + COVER_MS), weekAt(t + STATUS_AHEAD_MS)].map((w) => w.week))
+    const old = [...all].filter((w) => !needed.has(w)).sort((a, b) => (usedAt.get(a) ?? 0) - (usedAt.get(b) ?? 0))
+    for (const w of old.slice(0, all.size - KEEP_WEEKS)) {
+      for (const [id, entry] of weeks) if (entry.week === w) weeks.delete(id)
+      usedAt.delete(w)
+    }
   }
   function persistTasks(): void {
     writing = writing.then(() => (tasks ? orca.storage.set(TASKS_KEY, tasks as never) : orca.storage.delete(TASKS_KEY))).catch((e) => orca.log(`tasks not kept: ${(e as Error).message}`))
@@ -584,9 +618,24 @@ export default function activate(orca: OrcaWorkerApi): void {
     writing = writing.then(() => (cals ? orca.storage.set(CALS_KEY, cals as never) : orca.storage.delete(CALS_KEY))).catch((e) => orca.log(`calendars not kept: ${(e as Error).message}`))
   }
 
+  /**
+   * The key, read once from the keychain or storage and kept in memory: set on connect, cleared on
+   * disconnect. A 401 forgets it, so the next call reads the store again.
+   */
+  let keyNow: Promise<string | null> | null = null
+  function currentKey(): Promise<string | null> {
+    if (keyNow) return keyNow
+    const read = readKey(orca)
+    keyNow = read
+    // Only a key is kept: no key (a keychain not unlocked yet) or a failed read is read again next time.
+    const drop = () => void (keyNow === read && (keyNow = null))
+    read.then((value) => value || drop(), drop)
+    return read
+  }
+
   async function key(): Promise<string> {
     await hydrate()
-    const value = await readKey(orca)
+    const value = await currentKey()
     if (!value) throw fail('not_permitted', 'Not connected to Morgen.')
     return value
   }
@@ -596,7 +645,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     try {
       return await call<T>(await key(), method, path, { ...options, budget })
     } catch (error) {
-      if ((error as Fail).status === 401) orca.panels.post('auth.changed', { connected: false, storedIn: null })
+      if ((error as Fail).status === 401) {
+        keyNow = null
+        orca.panels.post('auth.changed', { connected: false, storedIn: null })
+      }
       throw error
     }
   }
@@ -607,6 +659,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     cals = null
     tasks = null
     weeks.clear()
+    usedAt.clear()
     busy.clear()
     inFlight.clear()
     behindErrors.clear()
@@ -614,7 +667,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     journal.length = 0
     taskJournal.length = 0
     persistCals()
-    persistWeeks()
+    persistWeeks(true)
     persistTasks()
     await writing
   }
@@ -654,6 +707,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         for (const change of journal) if (change.seq > since && change.accountId === accountId) change.apply(entry)
         if (epoch === started) {
           weeks.set(id, entry)
+          trimWeeks()
           behindErrors.delete(id)
           persistWeeks()
           // New events may start within minutes.
@@ -677,7 +731,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     journal.push({ seq, accountId, apply })
     // Reads in flight started at most a minute ago: older notes are not needed.
     if (journal.length > 200) journal.splice(0, journal.length - 200)
-    for (const entry of weeks.values()) if (entry.accountId === accountId) apply(entry)
+    for (const entry of weeks.values())
+      if (entry.accountId === accountId) {
+        apply(entry)
+        entry.rev = seq
+      }
     persistWeeks()
   }
 
@@ -718,7 +776,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     change(accountId, (entry) => (entry.loadedAt = 0))
   }
 
-  /** A task ticked or unticked: its planned sessions in the calendar follow. */
+  /** A task ticked or unticked: its planned sessions in the calendar follow (one write for all: persistWeeks waits). */
   function taskProgress(taskId: string, progress: string): void {
     // Every account, also one whose week is on its way and has the session: change() notes it for that read.
     const accounts = new Set<string>([...(cals?.calendars ?? []).map((c) => c.accountId), ...[...weeks.values()].map((e) => e.accountId)])
@@ -762,6 +820,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     } else {
       await orca.storage.set(KEY, clean)
     }
+    keyNow = Promise.resolve(clean)
     await forget()
     await orca.storage.delete(HIDDEN_KEY)
     await orca.storage.delete(REMIND_KEY)
@@ -777,6 +836,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   serve('auth.disconnect', async () => {
     if (await useKeychain(orca)) await orca.secrets.delete(KEY)
     await orca.storage.delete(KEY)
+    keyNow = null
     await forget()
     await orca.storage.delete(HIDDEN_KEY)
     await orca.storage.delete(PEOPLE_KEY)
@@ -798,10 +858,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     return data ? remindMap(data.calendars, data.hidden, await chosenReminders()) : {}
   }
 
-  serve('cals.load', async ({ fresh }) => {
-    const data = await loadCals(!!fresh)
+  async function calsAnswer(fresh: boolean): Promise<CalData> {
+    const data = await loadCals(fresh)
     return { ...data, remind: await remindOf(data) }
-  })
+  }
+
+  serve('cals.load', ({ fresh }) => calsAnswer(!!fresh))
 
   serve('cals.hide', async ({ hidden }) => {
     const clean = [...new Set(hidden.filter((id) => typeof id === 'string'))]
@@ -829,8 +891,14 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   serve('notify.pending', () => ({ target: notifier.takePending() as ReminderTarget | null }))
 
-  serve('events.week', async (ask) => {
+  /** What the panel's copy of a week is: the same text means the same events and the same age. */
+  function stampOf(parts: WeekEntry[]): string {
+    return `${life}|${parts.map((p) => `${p.accountId}:${p.loadedAt}:${p.rev ?? 0}`).join(',')}`
+  }
+
+  async function weekAnswer(ask: WeekAsk): Promise<WeekData | WeekSame> {
     await hydrate()
+    usedAt.set(ask.week, Date.now())
     const errors: Record<string, string> = {}
     const parts = await Promise.all(
       ask.accounts.map(async (accountId) => {
@@ -856,15 +924,21 @@ export default function activate(orca: OrcaWorkerApi): void {
       })
     )
     const got = parts.filter((p): p is WeekEntry => !!p)
+    const stamp = stampOf(got)
+    // The panel already shows this copy: a short answer, no events sent again.
+    if (ask.have && ask.have === stamp && !Object.keys(errors).length) return { week: ask.week, same: true, remaining: budget.remaining }
     const answer: WeekData = {
       week: ask.week,
       events: got.flatMap((p) => p.events),
       loadedAt: got.length ? Math.min(...got.map((p) => p.loadedAt)) : 0,
       errors,
-      remaining: budget.remaining
+      remaining: budget.remaining,
+      stamp
     }
     return answer
-  })
+  }
+
+  serve('events.week', (ask) => weekAnswer(ask))
 
   serve('event.create', async (draft) => {
     const raw = await morgen<{ data: { event: RawEvent } }>('POST', '/events/create', { body: createBody(draft) })
@@ -928,7 +1002,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     return tasksLoading
   }
 
-  serve('tasks.load', async ({ fresh }) => {
+  /** What the panel's copy of the task list is (see stampOf). */
+  const withStamp = (t: TaskData): TaskData => ({ ...t, stamp: `${life}|${taskSeq}|${t.loadedAt}` })
+
+  async function tasksAnswer(fresh: boolean): Promise<TaskData> {
     await hydrate()
     if (tasks && !fresh) {
       // At once from the copy; an old one is read again behind it.
@@ -944,9 +1021,35 @@ export default function activate(orca: OrcaWorkerApi): void {
             if (epoch === started) tasksError = e.message
           })
       }
-      return tasksError ? { ...tasks, error: tasksError } : tasks
+      return withStamp(tasksError ? { ...tasks, error: tasksError } : tasks)
     }
-    return readTasks()
+    return withStamp(await readTasks())
+  }
+
+  serve('tasks.load', ({ fresh }) => tasksAnswer(!!fresh))
+
+  /**
+   * Everything a panel shows at its start, in one call: whether it is connected, the people, the
+   * calendars, the weeks on screen and the tasks. A part that fails is left out (null, or no week):
+   * the panel then asks for it alone, which shows why.
+   */
+  serve('panel.boot', async ({ weeks: asked }) => {
+    const auth = await status(orca)
+    if (!auth.connected) return { auth, people: [], cals: null, weeks: [], tasks: null }
+    const [people, data] = await Promise.all([
+      orca.storage.get(PEOPLE_KEY).then((v) => (Array.isArray(v) ? (v as string[]) : [])),
+      calsAnswer(false).catch(() => null)
+    ])
+    // The accounts the panel asks for: those with at least one calendar shown.
+    const off = new Set(data?.hidden ?? [])
+    const accounts = [...new Set((data?.calendars ?? []).filter((c) => !off.has(c.id)).map((c) => c.accountId))]
+    const [shown, list] = await Promise.all([
+      accounts.length
+        ? Promise.all((Array.isArray(asked) ? asked : []).map((w) => weekAnswer({ week: w.week, from: w.from, to: w.to, accounts }).catch(() => null)))
+        : Promise.resolve([]),
+      tasksAnswer(false).catch(() => null)
+    ])
+    return { auth, people, cals: data, weeks: shown.filter((w): w is WeekData => !!w && !('same' in w)), tasks: list }
   })
 
   async function loadTasksNow(): Promise<TaskData> {
@@ -1163,7 +1266,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     checking = true
     try {
       await hydrate()
-      if (!(await readKey(orca))) return await showStatus({ id: 'next', visible: false })
+      if (!(await currentKey())) return await showStatus({ id: 'next', visible: false })
       // No calendars kept and the last read failed: wait before paying 10 points again.
       if (!cals && Date.now() - calsFailedAt < REMIND_STALE_MS / 2) return
       let data: CalData
@@ -1199,11 +1302,13 @@ export default function activate(orca: OrcaWorkerApi): void {
             orca.log(`reminders: week ${span.week} not read: ${(error as Error).message}`)
           }
         }
+      // Only the weeks the reminders and the status bar need (other kept weeks start too late).
       const seen = new Set<string>()
       const events: MEvent[] = []
-      for (const entry of weeks.values())
-        if (accounts.includes(entry.accountId))
-          for (const ev of entry.events) if (!seen.has(ev.id + '|' + ev.calendarId)) seen.add(ev.id + '|' + ev.calendarId), events.push(ev)
+      for (const span of spans)
+        for (const accountId of accounts)
+          for (const ev of weeks.get(`${span.week}|${accountId}`)?.events ?? [])
+            if (!seen.has(ev.id + '|' + ev.calendarId)) seen.add(ev.id + '|' + ev.calendarId), events.push(ev)
       const byId = new Map(data.calendars.map((c) => [c.id, c]))
       const next = nextMeeting(events, shown, Date.now())
       await showStatus(statusItem(next, next ? byId.get(next.ev.calendarId) : undefined, Date.now()))
@@ -1246,12 +1351,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     unref(timer)
     unref(first)
   }
-  stopWorker = () => {
+  stopWorker = async () => {
     stopped = true
     if (timer !== null) clearInterval(timer)
     if (first !== null) clearTimeout(first)
     timer = first = null
     notifier.dispose()
     if (checkNow === check) checkNow = null
+    // Weeks waiting for their write are written now.
+    if (weeksTimer !== null) persistWeeks(true)
+    await writing
   }
 }

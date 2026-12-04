@@ -98,10 +98,14 @@ Morgen allows **300 points every 15 minutes**: a list costs 10, anything else 1.
 - One week of events costs 10 points **per account** (all calendars of an account in one call).
   A 3-day view across two weeks reads both. A week is kept for 5 minutes, and the last 12 weeks
   are kept in the plugin's storage, so the panel shows them at once after a start.
-- While the panel is shown it asks every minute. The worker always answers from its copy; when
-  the copy is 5 minutes old (tasks: 1 minute) it reads Morgen again behind it and the panel takes
-  the new copy when it lands. With fewer than 60 points left, an old copy stays until
-  the window resets. The refresh button always reads Morgen again.
+- While the panel is shown it asks every minute. The worker always answers from its copy (in a
+  word when the panel already has it); when the copy is 5 minutes old (tasks: 1 minute) it reads
+  Morgen again behind it and the panel takes the new copy when it lands. With fewer than 60
+  points left, an old copy stays until the window resets. The refresh button always reads Morgen
+  again.
+- The panel keeps a snapshot of what it showed last (calendars, people, the weeks on screen,
+  tasks) in its own browser storage and draws it at once when it opens; one call to the worker
+  then brings the current copy. Disconnecting removes the snapshot.
 - Edits cost 1–2 points and change the kept copy in place, so nothing is read again after them.
 - Each person in the availability list costs 10 points per week shown, kept for 30 minutes (a
   calendar you may not see too). Under 150 points left, availability pauses and says so.

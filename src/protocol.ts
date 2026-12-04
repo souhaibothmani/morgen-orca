@@ -21,8 +21,11 @@ declare module 'orca' {
      * The events of one week (Monday `week`, from `from` to `to`, UTC ISO) for the given accounts.
      * A kept copy answers at once (`fresh` waits for Morgen); one older than 5 min is read again
      * in the background, and `weeks.updated` says when. One Morgen call per account.
+     * `have`: the stamp of the copy the panel shows; when nothing changed the answer is WeekSame.
      */
-    'events.week': { input: WeekAsk; output: WeekData }
+    'events.week': { input: WeekAsk; output: WeekData | WeekSame }
+    /** A panel's start in one call: auth, people, calendars, the weeks asked (shown accounts) and tasks. */
+    'panel.boot': { input: { weeks: { week: string; from: string; to: string }[] }; output: BootData }
     'event.create': { input: EventDraft; output: { event: MEvent } }
     /** `mode` only for an occurrence of a recurring event. `reload`: the series changed, read the weeks again. */
     'event.update': { input: { ref: EventRef; patch: EventPatch; mode?: SeriesMode }; output: { event: MEvent; reload: boolean } }
@@ -92,7 +95,7 @@ export type CalData = {
 /** Where a reminder leads: the event, and its start (ms) to find the day and the occurrence. */
 export type ReminderTarget = { calendarId: string; eventId: string; start: number }
 
-export type WeekAsk = { week: string; from: string; to: string; accounts: string[]; fresh?: boolean }
+export type WeekAsk = { week: string; from: string; to: string; accounts: string[]; fresh?: boolean; have?: string }
 
 export type WeekData = {
   week: string
@@ -102,6 +105,20 @@ export type WeekData = {
   errors: Record<string, string>
   /** Morgen points left in its 15-minute window, when known. */
   remaining: number | null
+  /** Changes when the events or their age change: the panel sends it back as `have`. */
+  stamp?: string
+}
+
+/** The answer to `events.week` when the panel's copy (`have`) is still the worker's. */
+export type WeekSame = { week: string; same: true; remaining: number | null }
+
+/** What `panel.boot` answers. A part that could not be read is null (or its week is missing). */
+export type BootData = {
+  auth: AuthStatus
+  people: string[]
+  cals: CalData | null
+  weeks: WeekData[]
+  tasks: TaskData | null
 }
 
 export type Participant = {
@@ -235,6 +252,8 @@ export type TaskData = {
   capped?: boolean
   /** Why the last background read failed (the list is the kept copy). */
   error?: string
+  /** Changes when the list or its age changes (see WeekData.stamp). */
+  stamp?: string
 }
 
 export type TaskDraft = {

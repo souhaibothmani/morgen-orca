@@ -51,6 +51,14 @@ import {
 const orca = window.orca
 const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone
 const VIEW_KEY = 'morgen.view'
+/** What the panel showed last (calendars, people, weeks on screen, tasks): drawn at once on the next start. */
+const SNAP_KEY = 'morgen.snapshot'
+/** A bigger snapshot is not kept (localStorage holds a few MB). */
+const SNAP_MAX = 1_500_000
+/** An older snapshot is not drawn: what it shows is too far from today. */
+const SNAP_AGE = 7 * 24 * HOUR
+/** Weeks of events and of people's busy time kept in the panel (as the worker's KEEP_WEEKS). */
+const KEEP_WEEKS = 12
 const HOUR_PX = 48
 const SNAP = 15
 const API_PAGE = 'https://platform.morgen.so/developers-api'
@@ -147,6 +155,8 @@ const S = {
   /** week (Monday key) -> the worker's WeekData */
   weeks: {},
   tasks: null,
+  /** The worker's stamp of the task list shown (see takeTasks). */
+  tasksStamp: null,
   /** Tasks ticked here, newest first, so they can be unticked (Morgen lists open tasks only). */
   done: [],
   people: [],
@@ -238,49 +248,192 @@ function onePerMeeting(events) {
  */
 const request = (name, input) => orca.plugin.request(name, input === undefined ? undefined : JSON.parse(JSON.stringify(input)))
 
-/** Runs a worker call; an error shows in the bar (unless `quiet`) and answers undefined. */
+/** The refresh button turns while a load or a save is on its way. */
+function showSpin() {
+  const button = root.querySelector('[aria-label="Refresh"]')
+  if (button) button.classList.toggle('spin', busyNow() || !!S.syncing)
+}
+
+/**
+ * Runs a worker call; an error shows in the bar (unless `quiet`) and answers undefined.
+ * A quiet call that goes well only turns the refresh button: the caller draws what changed.
+ */
 async function run(work, quiet = false) {
   S.pending += 1
   if (!quiet) S.error = null
-  render()
+  // The Tasks tab says "Loading tasks…" while there are none yet.
+  const draw = () => (!quiet || (!S.tasks && S.view.tab === 'tasks') ? render() : showSpin())
+  draw()
+  let failed = false
   try {
     return await work()
   } catch (e) {
-    if (e && e.code === 'not_permitted' && /key|Connect|Not connected/i.test(e.message || '')) S.auth = { connected: false, storedIn: null }
+    failed = true
+    if (e && e.code === 'not_permitted' && /key|Connect|Not connected/i.test(e.message || '')) lostKey()
     if (!quiet || (e && e.code !== 'not_permitted')) S.error = (e && e.message) || String(e)
     return undefined
   } finally {
     S.pending -= 1
-    render()
+    // Buttons drawn while busy are disabled: draw again once nothing is on its way.
+    if (failed || (!S.pending && drewBusy)) render()
+    else draw()
   }
+}
+
+/** Morgen refused the key: the Connect screen, and no snapshot of the old account. */
+function lostKey() {
+  S.auth = { connected: false, storedIn: null }
+  dropSnapshot()
+}
+
+/** Disconnected: nothing of the old account stays. */
+function signedOut() {
+  S.cals = null
+  S.weeks = {}
+  S.tasks = null
+  S.tasksStamp = null
+  S.page = null
+  S.people = []
+  S.busy = {}
+  S.done = []
+  usedAt.clear()
+  dropSnapshot()
+}
+
+// ---------- the snapshot: the last screen, drawn at once on the next start ----------
+
+let snapTimer = null
+
+/** Keeps what is shown now, a moment later (loads come in bursts). Only after good loads. */
+function saveSnapshot() {
+  if (snapTimer) return
+  snapTimer = setTimeout(() => {
+    snapTimer = null
+    if (!S.auth?.connected) return
+    const weeks = {}
+    for (const w of weeksFor(S.view.start, S.view.days)) if (S.weeks[w]) weeks[w] = S.weeks[w]
+    try {
+      const text = JSON.stringify({ auth: S.auth, cals: S.cals, people: S.people, weeks, tasks: S.tasks, savedAt: Date.now() })
+      if (text.length > SNAP_MAX) localStorage.removeItem(SNAP_KEY)
+      else localStorage.setItem(SNAP_KEY, text)
+    } catch {}
+  }, 1000)
+}
+
+function readSnapshot() {
+  try {
+    const snap = JSON.parse(localStorage.getItem(SNAP_KEY) || 'null')
+    if (snap && snap.auth?.connected && Date.now() - snap.savedAt < SNAP_AGE) return snap
+  } catch {}
+  return null
+}
+
+function dropSnapshot() {
+  clearTimeout(snapTimer)
+  snapTimer = null
+  try {
+    localStorage.removeItem(SNAP_KEY)
+  } catch {}
 }
 
 async function loadCals(fresh = false) {
   const answer = await run(() => request('cals.load', { fresh }), true)
-  if (answer) S.cals = answer
+  if (answer) {
+    S.cals = answer
+    saveSnapshot()
+  }
   render()
 }
 
-/** The weeks on screen (and `extra` ones), for every shown account. */
+/** Grows when calendars or people are changed here, so a start answer asked before does not undo it. */
+let settings = 0
+
+/** Week (Monday key) -> when the panel last asked for it, so the cap drops the one not used for longest. */
+const usedAt = new Map()
+
+const sameErrors = (a, b) => JSON.stringify(a ?? {}) === JSON.stringify(b ?? {})
+
+/**
+ * Takes the worker's copy of a week, asked for `asked` (the accounts, joined). False when it is the
+ * copy already shown (same age, same changes, same errors): then nothing is drawn again.
+ */
+function takeWeek(week, answer, asked) {
+  const kept = S.weeks[week]
+  if (kept && kept.asked === asked && kept.loadedAt === answer.loadedAt && kept.stamp === answer.stamp && sameErrors(kept.errors, answer.errors)) return false
+  S.weeks[week] = { ...answer, asked }
+  return true
+}
+
+/**
+ * At most KEEP_WEEKS weeks of events and of busy time: the ones not asked for longest go first.
+ * The weeks on screen, and the week of an open card or page, stay.
+ */
+function trimWeeks() {
+  const weekOfBusy = (id) => id.slice(id.lastIndexOf('|') + 1)
+  const all = new Set([...Object.keys(S.weeks), ...Object.keys(S.busy).map(weekOfBusy)])
+  if (all.size <= KEEP_WEEKS) return
+  const keep = new Set(weeksFor(S.view.start, S.view.days))
+  const draft = S.page?.draft ?? S.pop?.draft
+  if (draft?.date) keep.add(weekOf(draft.date))
+  const old = new Set(
+    [...all]
+      .filter((w) => !keep.has(w))
+      .sort((a, b) => (usedAt.get(a) ?? 0) - (usedAt.get(b) ?? 0))
+      .slice(0, all.size - KEEP_WEEKS)
+  )
+  for (const w of old) {
+    delete S.weeks[w]
+    usedAt.delete(w)
+  }
+  for (const id of Object.keys(S.busy)) if (old.has(weekOfBusy(id))) delete S.busy[id]
+}
+
+/**
+ * The weeks on screen (and `extra` ones), for every shown account. Asked every time (an edit in
+ * another panel changes the worker's copy without a new age); an unchanged copy answers in a word.
+ */
 async function loadWeeks(fresh = false, extra = []) {
   if (!S.cals) await loadCals()
   const accounts = shownAccounts()
   if (!accounts.length) return render()
+  const asked = accounts.join(',')
   const weeks = [...new Set([...weeksFor(S.view.start, S.view.days), ...extra])]
   const mark = edits
+  let changed = false
   await Promise.all(
     weeks.map(async (week) => {
-      const answer = await run(() => request('events.week', { week, ...weekSpan(week), accounts, fresh }), true)
+      usedAt.set(week, Date.now())
+      const kept = S.weeks[week]
+      const mine = kept && kept.asked === asked
+      // `have`: the worker answers { same: true } when its copy is the one shown here.
+      const answer = await run(() => request('events.week', { week, ...weekSpan(week), accounts, fresh, have: mine ? kept.stamp : undefined }), true)
+      if (!answer || answer.same) return
       // An answer asked before a change made here may not have it yet: keep the copy shown
       // (the next poll brings Morgen's), unless there is none.
       // ... nor while a save is on its way (the worker's copy may not have it yet).
-      if (answer && ((edits === mark && !S.syncing) || !S.weeks[week])) S.weeks[week] = answer
-      else if (answer) S.want.weeks = true
+      if ((edits === mark && !S.syncing) || !S.weeks[week]) changed = takeWeek(week, answer, asked) || changed
+      else S.want.weeks = true
     })
   )
-  render()
+  trimWeeks()
+  if (changed) {
+    render()
+    saveSnapshot()
+  }
   // Availability is not read again on Refresh: it is the most expensive part (10 points a person a week).
   void loadBusy(false)
+}
+
+/** Takes the worker's task list. False when it is the list already shown (same stamp and note). */
+function takeTasks(answer) {
+  if (S.tasks && answer.stamp && answer.stamp === S.tasksStamp && (answer.error || null) === S.tasksNote) return false
+  S.tasksStamp = answer.stamp ?? null
+  S.tasksNote = answer.error || null
+  S.tasksCapped = !!answer.capped
+  S.tasks = answer.tasks
+  // A task ticked here and open again in Morgen (reopened elsewhere) leaves the Done list.
+  S.done = S.done.filter((t) => !answer.tasks.some((x) => x.id === t.id))
+  return true
 }
 
 async function loadTasks(fresh = false) {
@@ -288,38 +441,48 @@ async function loadTasks(fresh = false) {
   const answer = await run(() => request('tasks.load', { fresh }), true)
   // Also after a failed or dropped answer: the next try waits its turn.
   S.tasksAt = Date.now()
-  if (answer && !((edits === mark && !S.syncing) || !S.tasks)) S.want.tasks = true
-  if (answer && ((edits === mark && !S.syncing) || !S.tasks)) {
-    S.tasksNote = answer.error || null
-    S.tasksCapped = !!answer.capped
-    S.tasks = answer.tasks
-    // A task ticked here and open again in Morgen (reopened elsewhere) leaves the Done list.
-    S.done = S.done.filter((t) => !answer.tasks.some((x) => x.id === t.id))
+  if (!answer) return
+  if (!((edits === mark && !S.syncing) || !S.tasks)) S.want.tasks = true
+  else if (takeTasks(answer)) {
+    render()
+    saveSnapshot()
   }
-  render()
 }
 
 /** The busy time of every watched person (and the event page's guests) for the weeks needed. */
 async function loadBusy(fresh = false, emails = S.people, weeks = weeksFor(S.view.start, S.view.days)) {
   const asks = []
+  let changed = false
   for (const email of emails) for (const week of weeks) {
     const id = `${email}|${week}`
     const kept = S.busy[id]
     // An answer or a refusal to show the calendar is kept 30 min (the worker keeps both too);
     // anything else (a pause for points, the network, Morgen down) is asked again after 5.
     const wait = kept?.error && !kept.refused ? BUSY_RETRY_MS : BUSY_MS
+    usedAt.set(week, Date.now())
     if (!fresh && kept && Date.now() - kept.at < wait) continue
     asks.push(
       request('busy.get', { email, ...weekSpan(week), fresh })
-        .then((answer) => (S.busy[id] = { blocks: answer.blocks, at: Date.now() }))
+        .then((answer) => {
+          // The worker's same copy: only the time asked moves, nothing is drawn again.
+          if (kept && !kept.error && kept.loadedAt === answer.loadedAt) return void (kept.at = Date.now())
+          S.busy[id] = { blocks: answer.blocks, at: Date.now(), loadedAt: answer.loadedAt }
+          changed = true
+        })
         // A failed read keeps the last blocks it had, with the reason.
-        .catch((e) => (S.busy[id] = { blocks: kept?.blocks ?? [], at: Date.now(), // Only `code` and the message cross from the worker: the refusal is known by its text.
-        refused: /^Cannot see /.test(e?.message || ''), error: (e && e.message) || String(e) }))
+        .catch((e) => {
+          const error = (e && e.message) || String(e)
+          if (kept?.error === error) return void (kept.at = Date.now())
+          // Only `code` and the message cross from the worker: the refusal is known by its text.
+          S.busy[id] = { blocks: kept?.blocks ?? [], at: Date.now(), refused: /^Cannot see /.test(e?.message || ''), error }
+          changed = true
+        })
     )
   }
   if (!asks.length) return
   await Promise.all(asks)
-  render()
+  trimWeeks()
+  if (changed) render()
 }
 
 /** A person's busy intervals over the given days, as [start, end] instants. */
@@ -334,7 +497,8 @@ function busyOf(email, days) {
     for (const b of got.blocks ?? []) {
       // All-day blocks that are busy (a day off) count; free ones (an office week) do not.
       if (b.free) continue
-      const s = spanOf({ start: b.start, timeZone: b.timeZone, duration: b.duration, allDay: b.allDay })
+      // A block has the four fields spanOf reads, and is never changed: its span is worked out once.
+      const s = spanOf(b)
       // A block across two weeks comes in both: once is enough.
       const id = `${s.startMs}|${s.endMs}|${b.title}`
       if (seen.has(id)) continue
@@ -384,7 +548,7 @@ function saveLater(label, send, ok, undo, own = {}) {
         if (own.okAlways || owns()) ok(answer)
       } catch (e) {
         if (owns()) undo?.()
-        if (e && e.code === 'not_permitted' && /key|Connect|Not connected/i.test(e.message || '')) S.auth = { connected: false, storedIn: null }
+        if (e && e.code === 'not_permitted' && /key|Connect|Not connected/i.test(e.message || '')) lostKey()
         S.error = `${label}: not saved in Morgen. ${(e && e.message) || e}`
       } finally {
         S.syncing -= 1
@@ -873,10 +1037,12 @@ function menuPanel() {
     }
     const toggle = async (c) => {
       const next = off.has(c.id) ? [...off].filter((x) => x !== c.id) : [...off, c.id]
+      settings += 1
       S.cals = { ...S.cals, hidden: next }
       render()
       const answer = await run(() => request('cals.hide', { hidden: next }), true)
       if (answer) S.cals = { ...S.cals, hidden: answer.hidden, remind: answer.remind ?? S.cals.remind }
+      render()
       void loadWeeks()
     }
     const remind = S.cals?.remind ?? {}
@@ -885,6 +1051,7 @@ function menuPanel() {
       e.preventDefault()
       e.stopPropagation()
       const on = !remind[c.id]
+      settings += 1
       S.cals = { ...S.cals, remind: { ...remind, [c.id]: on } }
       render()
       const answer = await run(() => request('cals.remind', { calendarId: c.id, on }), true)
@@ -940,9 +1107,11 @@ function menuPanel() {
         if (field) field.value = ''
         return render()
       }
+      settings += 1
       const answer = await run(() => request('people.save', { people: [...S.people, email] }), true)
       if (!answer) return
       S.people = answer.people
+      saveSnapshot()
       S.personInput = ''
       S.personError = null
       const field = document.querySelector('[data-k="person"]')
@@ -951,8 +1120,12 @@ function menuPanel() {
       void loadBusy()
     }
     const remove = async (email) => {
+      settings += 1
       const answer = await run(() => request('people.save', { people: S.people.filter((p) => p !== email) }), true)
-      if (answer) S.people = answer.people
+      if (answer) {
+        S.people = answer.people
+        saveSnapshot()
+      }
       render()
     }
     return h(
@@ -2590,6 +2763,8 @@ function screen() {
 
 const root = document.getElementById('root')
 let lastScreen = null
+/** The last drawing was made while a call was on its way (its buttons are disabled). */
+let drewBusy = false
 
 function render() {
   // A drag moves its element by hand: a redraw would drop it. Draw when it ends.
@@ -2598,6 +2773,7 @@ function render() {
     return
   }
   renderWanted = false
+  drewBusy = busyNow()
   const active = document.activeElement
   const key = active && active.dataset ? active.dataset.k : undefined
   const sel = key && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null
@@ -2679,15 +2855,7 @@ orca.plugin.on('tasks.updated', () => {
 
 orca.plugin.on('auth.changed', (payload) => {
   S.auth = payload
-  if (!payload.connected) {
-    S.cals = null
-    S.weeks = {}
-    S.tasks = null
-    S.page = null
-    S.people = []
-    S.busy = {}
-    S.done = []
-  }
+  if (!payload.connected) signedOut()
   render()
 })
 
@@ -2703,6 +2871,8 @@ function poll() {
     const typing = document.activeElement?.matches?.('input, textarea, select')
     return typing ? undefined : render()
   }
+  // The now line moves; the loads draw again only what changed.
+  render()
   void loadWeeks()
   // Tasks cost 10 points a read: every minute on the Tasks tab, every 5 elsewhere.
   if (S.view.tab === 'tasks' || Date.now() - (S.tasksAt ?? 0) > 5 * 60_000) void loadTasks()
@@ -2766,16 +2936,54 @@ function takePending() {
 }
 document.addEventListener('visibilitychange', takePending)
 
-render()
-void run(() => request('auth.status')).then(async (answer) => {
+/** The start: the last snapshot at once, then everything from the worker in one call (panel.boot). */
+async function boot() {
+  const mark = edits
+  const marked = settings
+  const shownWeeks = weeksFor(S.view.start, S.view.days)
+  const answer = await run(() => request('panel.boot', { weeks: shownWeeks.map((week) => ({ week, ...weekSpan(week) })) }))
   if (!answer) return
-  S.auth = answer
+  S.auth = answer.auth
+  if (!answer.auth.connected) {
+    signedOut()
+    return render()
+  }
+  // Calendars or people changed on the snapshot meanwhile: those stay, and the calendars are read again.
+  const changedHere = settings !== marked
+  if (!changedHere) {
+    S.people = answer.people
+    if (answer.cals) S.cals = answer.cals
+  }
+  const asked = shownAccounts().join(',')
+  // Changes made on the snapshot meanwhile win, as in loadWeeks and loadTasks.
+  const mine = edits === mark && !S.syncing
+  for (const w of answer.weeks) {
+    usedAt.set(w.week, Date.now())
+    if (mine || !S.weeks[w.week]) takeWeek(w.week, w, asked)
+    else S.want.weeks = true
+  }
+  if (answer.tasks) {
+    S.tasksAt = Date.now()
+    if (mine || !S.tasks) takeTasks(answer.tasks)
+    else S.want.tasks = true
+  }
   render()
-  if (!answer.connected) return
-  const people = await request('people.load').catch(() => null)
-  if (people) S.people = people.people
-  await loadCals()
-  void loadWeeks()
-  void loadTasks()
+  saveSnapshot()
+  // A part the worker could not give is asked alone, which shows why.
+  if (!answer.cals || changedHere) await loadCals()
+  if (answer.weeks.length < shownWeeks.length) void loadWeeks()
+  else void loadBusy(false)
+  if (!answer.tasks) void loadTasks()
   takePending()
-})
+}
+
+const snap = readSnapshot()
+if (snap) {
+  S.auth = snap.auth
+  S.cals = snap.cals ?? null
+  S.people = Array.isArray(snap.people) ? snap.people : []
+  S.weeks = snap.weeks && typeof snap.weeks === 'object' ? snap.weeks : {}
+  S.tasks = Array.isArray(snap.tasks) ? snap.tasks : null
+}
+render()
+void boot()

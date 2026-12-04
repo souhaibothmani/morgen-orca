@@ -225,3 +225,10 @@ test('applyPatch shows an edit before Morgen answers', () => {
   assert.deepEqual(next.participants.map((p) => [p.email, p.status]), [['pat@acme.com', 'needs-action']])
   assert.equal(e.title, 'T', 'the original is left as it was')
 })
+
+test('spanOf is worked out once per event object; a changed event is a new object', () => {
+  const e = ev()
+  assert.equal(spanOf(e), spanOf(e), 'the same answer')
+  const later = { ...e, start: '2026-12-02T12:00:00' }
+  assert.equal(spanOf(later).startMs - spanOf(e).startMs, 2 * HOUR)
+})
