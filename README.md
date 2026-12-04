@@ -19,6 +19,7 @@ view, with your Morgen tasks.
     day in the all-day row. A repeating event asks: only this one, this and following, or all.
     - The same meeting in two of your calendars shows once, as in Morgen. An invitation you have
     not answered yet is dashed.
+  - A task planned in the calendar shows as its session only, not again in the all-day row.
   - The circle on a task planned in the calendar ticks the task and that session (Morgen does
     not tick the session by itself).
 - **Look at an event**: a click opens a card, like Morgen's: calendar, title, description (long

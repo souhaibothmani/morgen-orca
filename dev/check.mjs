@@ -456,6 +456,7 @@ await page.click('.ev:has-text("Write the plan") .tick')
 await page.waitForTimeout(150)
 ok((await calls('task.close'))[0]?.id === 'k3', 'tick on a scheduled task event closes the task')
 ok((await calls('task.close'))[0]?.session?.calendarId === 'c-work', 'and ticks its session in the calendar')
+ok((await page.locator('.chip.task:has-text("Write the plan")').count()) === 0, 'a planned task is not also in the all-day row')
 ok((await page.locator('.ev:has-text("Write the plan") .tick.on').count()) === 1, 'the session shows done')
 
 await page.click('.tabs button:has-text("Tasks")')
