@@ -134,6 +134,13 @@ const answers = {
     tasks.push(t)
     return { task: t }
   },
+  'task.plan': ({ task: d, event: x }) => {
+    const t = { id: 'k' + ++n, description: '', timeZone: null, priority: 0, progress: 'needs-action', estimatedDuration: null, scheduled: true, updated: null, due: null, descriptionLocked: false, ...d }
+    tasks.push(t)
+    const e = ev(x.calendarId, t.title, 0, '00:00', x.duration, { start: x.start, timeZone: x.timeZone, taskId: t.id, progress: 'needs-action' })
+    events.push(e)
+    return { task: t, event: e }
+  },
   'task.update': ({ id, patch }) => ({ task: Object.assign(tasks.find((t) => t.id === id), patch) }),
   'task.close': ({ id }) => ({ task: Object.assign(tasks.find((t) => t.id === id), { progress: 'completed' }) }),
   'task.reopen': ({ id }) => ({ task: Object.assign(tasks.find((t) => t.id === id), { progress: 'needs-action' }) }),

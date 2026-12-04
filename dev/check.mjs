@@ -209,9 +209,27 @@ await page.waitForSelector('.pop-card')
 await page.click('.pop-tabs button:has-text("Task")')
 ok((await page.inputValue('[aria-label="Title"]')) === '', 'the Task tab drops the default title')
 await page.fill('[aria-label="Title"]', 'Call the bank')
+await page.selectOption('[aria-label="Calendar"]', 'c-side')
+await page.selectOption('[aria-label="Importance"]', '1')
+await snap('07d-quick-task')
 await page.click('.pop-foot button:has-text("Save")')
-await page.waitForTimeout(150)
-ok((await calls('task.create'))[0]?.title === 'Call the bank', 'the card makes a task too')
+await page.waitForTimeout(200)
+const plan = (await calls('task.plan'))[0]
+ok(plan?.task.title === 'Call the bank' && plan.task.estimatedDuration === 'PT30M' && plan.task.priority === 1 && plan.task.due?.endsWith('T23:59:59'), 'the card makes a task: estimate from the slot, importance, due that day')
+ok(plan?.event.calendarId === 'c-side' && plan.event.start.endsWith('T18:00:00'), 'planned in the chosen calendar at the clicked time')
+ok((await page.locator('.ev:has-text("Call the bank") .tick').count()) === 1, 'it shows as a task in the calendar')
+// All day: a task only.
+await clearCalls()
+await page.mouse.move(col.x + 20, grid.y + 19 * 48 - st + 2)
+await page.mouse.down()
+await page.mouse.up()
+await page.waitForSelector('.pop-card')
+await page.click('.pop-tabs button:has-text("Task")')
+await page.fill('[aria-label="Title"]', 'Pay the rent')
+await page.check('.pop-card [aria-label="All day"]')
+await page.click('.pop-foot button:has-text("Save")')
+await page.waitForTimeout(200)
+ok((await calls('task.create'))[0]?.title === 'Pay the rent' && (await calls('task.plan')).length === 0, 'all day: just the task')
 // The full page from the card: find a time.
 await clearCalls()
 await page.mouse.move(col.x + 20, grid.y + 16 * 48 - st + 2)
@@ -228,6 +246,13 @@ await page.waitForTimeout(250)
 ok((await page.locator('.guest').count()) === 2, 'two guests as chips, carried from the card')
 ok((await page.locator('.avail-row').count()) === 3, 'availability rows: you + 2 guests')
 await snap('07c-new-event-page')
+// Tomorrow, so free slots do not depend on the hour the check runs.
+await page.fill('[aria-label="Date"]', await page.evaluate(() => {
+  const d = new Date()
+  d.setDate(d.getDate() + 1)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}))
+await page.waitForTimeout(300)
 const slot = page.locator('.slots .pill').first()
 const slotText = await slot.textContent()
 await slot.click()
@@ -235,9 +260,9 @@ ok((await page.inputValue('[aria-label="Start"]')) === slotText, 'a free slot se
 await page.click('label:has-text("Add a Google Meet") input')
 await page.click('button:has-text("Create and invite")')
 await page.waitForSelector('.grid')
-const created = (await calls('event.create'))[0]
-ok(created?.title === 'Plan with Robin' && created.invite.length === 2 && created.videoCall && created.calendarId === 'c-work', 'create sends title, guests, meet, calendar')
-ok((await page.locator('.ev:has-text("Plan with Robin")').count()) === 1, 'new event in the grid')
+const created = (await calls('event.create')).at(-1)
+ok(created?.title === 'Plan with Robin' && created.invite.length === 2 && created.videoCall && created.calendarId === 'c-side', 'create sends title, guests, meet, and the calendar picked last')
+ok((await page.locator('.ev:has-text("Plan with Robin")').count()) === 1, 'new event in the grid (tomorrow, 3D)')
 
 // ---------- move by drag ----------
 // Saves go to Morgen behind the screen: let them land before measuring boxes.

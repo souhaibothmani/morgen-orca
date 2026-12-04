@@ -531,3 +531,24 @@ test('a failed background read shows with the copy; a new series is read again',
   await new Promise((r) => setTimeout(r, 20))
   assert.equal(calls.filter((c) => c.path === '/events/list').length, 1, 'the series week is read again')
 })
+
+test('task.plan makes the task, then an event in the chosen calendar that carries its id', async () => {
+  const o = await connected()
+  await o.ask('tasks.load')
+  const answer = await o.ask('task.plan', {
+    task: { title: 'Invoice', due: '2026-12-04T23:59:59', estimatedDuration: 'PT1H', priority: 1 },
+    event: { accountId: A2, calendarId: C2, start: '2026-12-04T19:15:00', timeZone: 'Europe/Brussels', duration: 'PT1H', allDay: false }
+  })
+  const made = calls.find((c) => c.path === '/tasks/create').body
+  assert.deepEqual([made.title, made.estimatedDuration, made.priority], ['Invoice', 'PT1H', 1])
+  const ev = calls.find((c) => c.path === '/events/create').body
+  assert.equal(ev.calendarId, C2)
+  assert.equal(ev.title, 'Invoice')
+  assert.deepEqual(ev['morgen.so:metadata'], { taskId: 'k2' })
+  assert.equal(answer.task.scheduled, true)
+  assert.equal(answer.event.calendarId, C2)
+  morgen.fail['/events/create'] = { status: 500, message: 'down' }
+  const half = await o.ask('task.plan', { task: { title: 'Half' }, event: { accountId: A1, calendarId: C1, start: '2026-12-04T10:00:00', timeZone: 'Europe/Brussels', duration: 'PT30M', allDay: false } })
+  assert.equal(half.event, null)
+  assert.match(half.error, /task is made, but not put in the calendar/)
+})

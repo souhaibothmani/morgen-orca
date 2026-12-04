@@ -8,8 +8,10 @@ view, with your Morgen tasks.
   - **Create**: click an empty time (30 min), or press and drag over the time you want. A small
     card opens there, like Morgen's: the title is already selected, so type and press Enter. It
     also has notes, attendees, all-day, start and end, repeat, location, a Google Meet / Teams
-    room, and busy or free. **Task** at the top of the card makes a Morgen task for that day
-    instead. **Find a time and more** opens the whole page. Double-click the all-day row for an
+    room, and busy or free. **Task** at the top of the card makes a Morgen task instead, as
+    Morgen's own Task tab: pick the calendar, and it is planned there at the time you clicked
+    (start, end, estimate, importance, due date). Tick **all-day** for a task with only a due
+    day, not planned in the calendar. **Find a time and more** opens the whole page. Double-click the all-day row for an
     all-day event, or use **+ → New event**.
   - **Move**: drag an event up or down (15-min steps), or sideways to another day in 3D. Drag its
     bottom edge to change its length. All-day events and tasks move by dragging them to another

@@ -33,6 +33,8 @@ declare module 'orca' {
      *  older than 60 s is read again in the background, announced with `tasks.updated`. */
     'tasks.load': { input: { fresh?: boolean }; output: TaskData }
     'task.create': { input: TaskDraft; output: { task: MTask } }
+    /** A new task, planned in a calendar at a time (an event that carries its taskId). */
+    'task.plan': { input: { task: TaskDraft; event: Omit<EventDraft, 'title' | 'taskId'> & { title?: string } }; output: { task: MTask; event: MEvent | null; error?: string } }
     'task.update': { input: { id: string; patch: TaskPatch }; output: { task: MTask } }
     'task.close': { input: { id: string }; output: { task: MTask } }
     'task.reopen': { input: { id: string }; output: { task: MTask } }
@@ -180,6 +182,8 @@ export type EventDraft = {
   repeat?: Repeat
   /** Shows as free (does not block time). */
   free?: boolean
+  /** Makes the event a planned session of this Morgen task. */
+  taskId?: string
 }
 
 export type Repeat = '' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'yearly'

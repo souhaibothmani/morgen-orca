@@ -371,6 +371,8 @@ export function createBody(draft: EventDraft): Record<string, unknown> {
   if (invite.length) body.participants = Object.fromEntries(invite.map((e) => [e, attendee(e)]))
   if (draft.videoCall) body['morgen.so:requestVirtualRoom'] = 'default'
   if (draft.free) body.freeBusyStatus = 'free'
+  // A planned session of a Morgen task (task.plan).
+  if (draft.taskId) body['morgen.so:metadata'] = { taskId: draft.taskId }
   const rule = repeatRule(draft.repeat, draft.start)
   if (rule) body.recurrenceRules = [rule]
   return body
@@ -961,7 +963,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return loaded
   }
 
-  serve('task.create', async (draft: TaskDraft) => {
+  async function makeTask(draft: TaskDraft): Promise<MTask> {
     const title = draft.title.trim()
     if (!title) throw fail('invalid_params', 'A task needs a title.')
     const body: Record<string, unknown> = { title }
@@ -981,7 +983,28 @@ export default function activate(orca: OrcaWorkerApi): void {
       task = { id: raw.data.id, title, description: draft.description ?? '', due: draft.due ?? null, timeZone: draft.timeZone ?? null, priority: draft.priority ?? 0, progress: 'needs-action', estimatedDuration: draft.estimatedDuration ?? null, scheduled: false, updated: new Date().toISOString(), descriptionLocked: false }
     }
     keepTask(task)
-    return { task }
+    return task
+  }
+
+  serve('task.create', async (draft: TaskDraft) => ({ task: await makeTask(draft) }))
+
+  /**
+   * A task planned in a calendar, as Morgen's own Task tab: the task, then an event in the chosen
+   * calendar that carries its taskId (Morgen then marks the task scheduled; verified live).
+   * If the event fails, the task stays (made) and `error` says why it is not in the calendar.
+   */
+  serve('task.plan', async ({ task: draft, event }) => {
+    const task = await makeTask(draft)
+    try {
+      const raw = await morgen<{ data: { event: RawEvent } }>('POST', '/events/create', { body: createBody({ ...event, title: task.title, taskId: task.id }) })
+      const planned = toEvent(raw.data.event)
+      placeEvent(planned)
+      const scheduled = { ...task, scheduled: true }
+      keepTask(scheduled)
+      return { task: scheduled, event: planned }
+    } catch (error) {
+      return { task, event: null, error: `The task is made, but not put in the calendar: ${(error as Error).message}` }
+    }
   })
 
   serve('task.update', async ({ id, patch }: { id: string; patch: TaskPatch }) => {

@@ -1779,9 +1779,12 @@ function createCard() {
   const save = () => guarded(d, saveNow)
   const saveNow = async () => {
     if (task) {
-      createTask({ title: d.title.trim() || 'Task', ...dueOf(d.date, '', ZONE), description: d.description }, () => {
+      const reopen = () => {
         if (!S.pop && !S.page) S.pop = { kind: 'create', mode: 'task', draft: d, anchor: 80 }
-      })
+      }
+      // All day: a task for that day. Else, as Morgen: the task planned in the calendar at that time.
+      if (d.allDay) createTask(taskInput(d), reopen)
+      else planTask(d, reopen)
       return closePop()
     }
     if (createEvent(d)) closePop()
@@ -1798,8 +1801,8 @@ function createCard() {
     h(
       'div',
       { class: 'pop-head' },
-      h('span', { class: 'swatch round', style: { background: task ? 'var(--muted)' : cal?.color ?? '#888' } }),
-      task
+      h('span', { class: 'swatch round', style: { background: cal?.color ?? '#888' } }),
+      task && d.allDay
         ? h('span', { class: 'pop-cal' }, 'Morgen tasks')
         : h('select', { class: 'bare', 'aria-label': 'Calendar', onchange: (e) => set({ calendarId: e.target.value }) }, cals.map((c) => h('option', { value: c.id, selected: c.id === d.calendarId }, c.name))),
       h(
@@ -1808,6 +1811,8 @@ function createCard() {
         h('button', { class: task ? 'on' : '', onclick: () => {
             // The event's default title is no name for a task.
             if (d.title === 'Busy') d.title = ''
+            // Due that day by default, as Morgen does.
+            if (d.due === undefined) d.due = d.date
             S.pop.mode = 'task'
             render()
           }
@@ -1849,7 +1854,7 @@ function createCard() {
       'div',
       { class: 'pop-sec kv' },
       task
-        ? [h('span', null, 'due'), h('span', null, h('input', { class: 'field date', type: 'date', 'aria-label': 'Due date', value: d.date, onchange: (e) => e.target.value && set({ date: e.target.value }) }))]
+        ? taskFields(d, set)
         : [
             h('span', null, 'all-day'),
             h('span', null, h('input', { type: 'checkbox', 'aria-label': 'All day', checked: d.allDay, onchange: (e) => set({ allDay: e.target.checked }) })),
@@ -1891,6 +1896,93 @@ function createCard() {
       h('button', { class: 'btn small primary', disabled: busyNow(), onclick: save }, 'Save')
     )
   ]
+}
+
+const ESTIMATES = ['PT15M', 'PT30M', 'PT45M', 'PT1H', 'PT1H30M', 'PT2H', 'PT3H', 'PT4H']
+
+/** The Task tab of the card: when it is planned (or all day), estimate, importance, due date. */
+function taskFields(d, set) {
+  const span = draftSpan(d)
+  const slot = formatDuration(span.endMs - span.startMs)
+  const estimate = d.estimate || slot
+  const estimates = ESTIMATES.includes(estimate) ? ESTIMATES : [...ESTIMATES, estimate]
+  return [
+    h('span', null, 'all-day'),
+    h('span', null, h('input', { type: 'checkbox', 'aria-label': 'All day', checked: d.allDay, onchange: (e) => set({ allDay: e.target.checked }) })),
+    d.allDay
+      ? null
+      : [
+          h('span', null, 'starts'),
+          h(
+            'span',
+            { class: 'kv-fields' },
+            h('input', { class: 'field date', type: 'date', 'aria-label': 'Date', value: d.date, onchange: (e) => e.target.value && set({ date: e.target.value }) }),
+            h('input', { class: 'field time', type: 'time', step: '300', 'aria-label': 'Start', value: d.startTime, onchange: (e) => e.target.value && keepLength(d, e.target.value) })
+          ),
+          h('span', null, 'ends'),
+          h('span', { class: 'kv-fields' }, h('input', { class: 'field time', type: 'time', step: '300', 'aria-label': 'End', value: d.endTime, onchange: (e) => e.target.value && set({ endTime: e.target.value }) }))
+        ],
+    h('span', null, 'estimate'),
+    h('span', null, h('select', { class: 'field', 'aria-label': 'Estimate', onchange: (e) => set({ estimate: e.target.value }) }, estimates.map((x) => h('option', { value: x, selected: x === estimate }, shortDuration(x))))),
+    h('span', null, 'importance'),
+    h('span', null, h('select', { class: 'field', 'aria-label': 'Importance', onchange: (e) => set({ priority: Number(e.target.value) }) }, PRIORITIES.map((p) => h('option', { value: String(p.value), selected: Number(d.priority || 0) === p.value }, p.value ? p.label : 'Normal')))),
+    h('span', null, 'due date'),
+    h(
+      'span',
+      { class: 'kv-fields' },
+      h('input', { class: 'field date', type: 'date', 'aria-label': 'Due date', value: d.due || '', onchange: (e) => set({ due: e.target.value }) }),
+      d.due ? h('button', { class: 'icon-btn', 'aria-label': 'No due date', title: 'No due date', onclick: () => set({ due: '' }) }, icon('x')) : null
+    )
+  ]
+}
+
+/** What Morgen gets for the task of the card. */
+function taskInput(d) {
+  const span = draftSpan(d)
+  const estimate = d.estimate || (d.allDay ? null : formatDuration(span.endMs - span.startMs))
+  return {
+    title: d.title.trim() || 'Task',
+    ...dueOf(d.due ?? '', '', ZONE),
+    priority: Number(d.priority) || 0,
+    estimatedDuration: estimate,
+    description: d.description
+  }
+}
+
+/** A task planned in the card's calendar and time: both show at once, Morgen makes them behind. */
+function planTask(d, onFail) {
+  const cal = calsById().get(d.calendarId)
+  const input = taskInput(d)
+  const timing = timingOf(draftSpan(d), ZONE)
+  const tmpTask = { id: `tmp-${++tmpSeq}`, title: input.title, description: input.description || '', descriptionLocked: false, due: input.due ?? null, timeZone: input.timeZone ?? null, priority: input.priority, progress: 'needs-action', estimatedDuration: input.estimatedDuration, scheduled: true, updated: new Date().toISOString() }
+  const tmpEvent = {
+    id: `tmp-${++tmpSeq}`, accountId: cal.accountId, calendarId: cal.id, title: input.title, start: timing.start, timeZone: timing.timeZone, duration: timing.duration, allDay: false,
+    description: '', descriptionLocked: false, location: '', locationKey: null, participants: [], moreEmails: [], meet: null, free: false, privacy: 'public', alerts: null,
+    masterEventId: null, recurrenceId: null, recurrenceIdTimeZone: null, taskId: tmpTask.id, progress: 'needs-action'
+  }
+  keepTask(tmpTask)
+  placeEvent(tmpEvent)
+  try {
+    localStorage.setItem('morgen.lastCal', cal.id)
+  } catch {}
+  void saveLater(
+    `New task "${input.title}"`,
+    () => request('task.plan', { task: input, event: { accountId: cal.accountId, calendarId: cal.id, start: timing.start, timeZone: timing.timeZone, duration: timing.duration, allDay: false } }),
+    (answer) => {
+      S.tasks = (S.tasks ?? []).filter((t) => t.id !== tmpTask.id)
+      keepTask(answer.task)
+      if (answer.event) placeEvent(answer.event, tmpEvent.id)
+      else dropEvent(tmpEvent.id)
+      if (answer.error) S.error = answer.error
+    },
+    () => {
+      edits += 1
+      S.tasks = (S.tasks ?? []).filter((t) => t.id !== tmpTask.id)
+      dropEvent(tmpEvent.id)
+      onFail?.()
+    },
+    { key: tmpTask.id, shown: tmpTask, current: () => findTask(tmpTask.id) }
+  )
 }
 
 /** Who is busy at the draft's time, in words; null when everyone is free (or not known yet). */
