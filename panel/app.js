@@ -1197,7 +1197,7 @@ function eventBlock(item, day) {
       'div',
       { class: 'ev-title' },
       ev.taskId
-        ? h('button', { class: 'tick small' + (taskDone ? ' on' : ''), 'aria-label': 'Done', onpointerdown: (e) => e.stopPropagation(), onclick: () => toggleTask(ev.taskId, ev) }, taskDone ? icon('check') : null)
+        ? h('button', { class: 'tick small' + (taskDone ? ' on' : ''), 'aria-label': 'Done', disabled: isTmp(ev.id) || isTmp(ev.taskId), onpointerdown: (e) => e.stopPropagation(), onclick: () => toggleTask(ev.taskId, ev) }, taskDone ? icon('check') : null)
         : null,
       ev.masterEventId ? icon('repeat', 'mini') : null,
       h('span', null, ev.title || '(no title)'),
@@ -1542,7 +1542,18 @@ async function guarded(d, work) {
 }
 
 /** Creates the event of a draft (card or page). True when it was created. */
+/** Why a draft cannot be saved, or null. (An end before the start is no problem: it runs past midnight.) */
+function draftProblem(d) {
+  return calsById().get(d.calendarId) ? null : 'Pick a calendar: this one is no longer in Morgen.'
+}
+
 function createEvent(d) {
+  const problem = draftProblem(d)
+  if (problem) {
+    S.error = problem
+    render()
+    return false
+  }
   const cal = calsById().get(d.calendarId)
   addGuest(d)
   const timing = timingOf(draftSpan(d), ZONE)
@@ -1784,7 +1795,8 @@ function createCard() {
       }
       // All day: a task for that day. Else, as Morgen: the task planned in the calendar at that time.
       if (d.allDay) createTask(taskInput(d), reopen)
-      else planTask(d, reopen)
+      // A draft that cannot be planned keeps the card open, with the reason in the bar.
+      else if (!planTask(d, reopen)) return
       return closePop()
     }
     if (createEvent(d)) closePop()
@@ -1904,8 +1916,9 @@ const ESTIMATES = ['PT15M', 'PT30M', 'PT45M', 'PT1H', 'PT1H30M', 'PT2H', 'PT3H',
 function taskFields(d, set) {
   const span = draftSpan(d)
   const slot = formatDuration(span.endMs - span.startMs)
-  const estimate = d.estimate || slot
-  const estimates = ESTIMATES.includes(estimate) ? ESTIMATES : [...ESTIMATES, estimate]
+  // All day has no slot: no estimate unless one is picked (what taskInput sends).
+  const estimate = d.estimate || (d.allDay ? '' : slot)
+  const estimates = ['', ...(ESTIMATES.includes(estimate) || !estimate ? ESTIMATES : [...ESTIMATES, estimate])]
   return [
     h('span', null, 'all-day'),
     h('span', null, h('input', { type: 'checkbox', 'aria-label': 'All day', checked: d.allDay, onchange: (e) => set({ allDay: e.target.checked }) })),
@@ -1923,7 +1936,7 @@ function taskFields(d, set) {
           h('span', { class: 'kv-fields' }, h('input', { class: 'field time', type: 'time', step: '300', 'aria-label': 'End', value: d.endTime, onchange: (e) => e.target.value && set({ endTime: e.target.value }) }))
         ],
     h('span', null, 'estimate'),
-    h('span', null, h('select', { class: 'field', 'aria-label': 'Estimate', onchange: (e) => set({ estimate: e.target.value }) }, estimates.map((x) => h('option', { value: x, selected: x === estimate }, shortDuration(x))))),
+    h('span', null, h('select', { class: 'field', 'aria-label': 'Estimate', onchange: (e) => set({ estimate: e.target.value }) }, estimates.map((x) => h('option', { value: x, selected: x === estimate }, x ? shortDuration(x) : 'None')))),
     h('span', null, 'importance'),
     h('span', null, h('select', { class: 'field', 'aria-label': 'Importance', onchange: (e) => set({ priority: Number(e.target.value) }) }, PRIORITIES.map((p) => h('option', { value: String(p.value), selected: Number(d.priority || 0) === p.value }, p.value ? p.label : 'Normal')))),
     h('span', null, 'due date'),
@@ -1951,6 +1964,12 @@ function taskInput(d) {
 
 /** A task planned in the card's calendar and time: both show at once, Morgen makes them behind. */
 function planTask(d, onFail) {
+  const problem = draftProblem(d)
+  if (problem) {
+    S.error = problem
+    render()
+    return false
+  }
   const cal = calsById().get(d.calendarId)
   const input = taskInput(d)
   const timing = timingOf(draftSpan(d), ZONE)
@@ -1983,6 +2002,7 @@ function planTask(d, onFail) {
     },
     { key: tmpTask.id, shown: tmpTask, current: () => findTask(tmpTask.id) }
   )
+  return true
 }
 
 /** Who is busy at the draft's time, in words; null when everyone is free (or not known yet). */
