@@ -1040,7 +1040,8 @@ function calendarView() {
   const perDay = days.map((d) => eventsOnDay(events, d))
   const tasksByDay = new Map()
   // A task planned in the calendar shows as its session only: no second copy in the all-day row.
-  const planned = new Set(events.map((ev) => ev.taskId).filter(Boolean))
+  // Only sessions on the days shown count: one on another day of the week would hide the task here.
+  const planned = new Set(perDay.flatMap((d) => [...d.timed, ...d.allDay].map((x) => x.ev.taskId)).filter(Boolean))
   for (const t of [...(S.tasks ?? []), ...S.done]) {
     const d = taskDay(t)
     if (!d || planned.has(t.id)) continue
