@@ -222,7 +222,8 @@ function onePerMeeting(events) {
       out.push(ev)
       continue
     }
-    const key = `${ev.uid}|${ev.start}|${ev.timeZone}`
+    // The instant, not the local time: Google and Microsoft may write the same start in other zones.
+    const key = `${ev.uid}|${spanOf(ev).startMs}`
     const kept = best.get(key)
     if (!kept || rank(ev) < rank(kept)) best.set(key, ev)
   }
@@ -1288,7 +1289,8 @@ function startEventDrag(e, ev, item) {
     } else if (drag.kind === 'resize-top') {
       // The start moves, the end stays; at least one 15-minute step remains.
       const total = Math.round((item.span.endMs - item.span.startMs) / MIN)
-      const shift = Math.min(snapMinutes(dy), total - SNAP)
+      // An event shorter than one step can only grow upward.
+      const shift = Math.min(snapMinutes(dy), Math.max(0, total - SNAP))
       drag.minutes = shift
       el.style.transform = `translateY(${(shift / 60) * HOUR_PX}px)`
       el.style.height = Math.max(16, ((total - shift) / 60) * HOUR_PX - 1) + 'px'

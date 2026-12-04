@@ -70,6 +70,7 @@ let events = [
   // The same meeting in two of your calendars (same UID): shown once.
   ev('c-home', 'Team sync', 1, '16:00', 'PT1H', { uid: 'same-meeting@example.com' }),
   ev('c-side', 'Team sync', 1, '16:00', 'PT1H', { uid: 'same-meeting@example.com' }),
+  ev('c-work', 'Quick check', 2, '09:00', 'PT10M'),
   // An invitation not answered yet: dashed.
   ev('c-work', 'Partner call', 1, '18:00', 'PT1H', { participants: [{ ...p('robin.vale@acme.com'), organizer: true }, { ...me, organizer: false, status: 'needs-action' }] }),
   ev('c-work', 'Coffee walk', 1, '08:00', 'PT1H', { participants: [me, p('robin.vale@acme.com', 'declined')] }),

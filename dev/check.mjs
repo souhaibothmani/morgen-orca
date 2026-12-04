@@ -327,6 +327,19 @@ await page.waitForTimeout(200)
 const top = (await calls('event.update'))[0]
 ok(top && top.patch.start.endsWith('T10:30:00') && top.patch.duration === 'PT2H30M', 'top edge: starts 30 min earlier, same end: ' + top?.patch.start + ' ' + top?.patch.duration)
 
+// a 10-minute event: pulling its top edge down a little changes nothing
+await clearCalls()
+const quickEv = page.locator('.ev:has-text("Quick check")')
+await quickEv.scrollIntoViewIfNeeded()
+const qb = await quickEv.boundingBox()
+await page.mouse.move(qb.x + 30, qb.y + 1)
+await page.mouse.down()
+await page.mouse.move(qb.x + 30, qb.y + 8, { steps: 3 })
+await page.mouse.up()
+await page.waitForTimeout(200)
+ok((await calls('event.update')).length === 0, 'a short event is not moved by a small pull on its top edge')
+await page.keyboard.press('Escape')
+
 // a click (no drag) opens the card; only More opens the page
 await page.click('.ev:has-text("Weekly engineering sync") .ev-title')
 await page.waitForSelector('.pop-card')

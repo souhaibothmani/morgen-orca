@@ -1653,3 +1653,7 @@ select.bare {
 .pop-head .icon-btn:first-of-type {
   margin-left: auto;
 }
+
+.ev.unanswered.free {
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--c) 18%, var(--bg)) 0 6px, var(--bg) 6px 9px);
+}
