@@ -80,6 +80,21 @@ view, with your Morgen tasks.
   top (optionally for today or tomorrow); click one to change its title, day, priority, estimate
   or notes. Morgen keeps a task's due as a day: it drops a time of day.
 
+## Accents by holding a vowel
+
+In every text box of the panel, hold a, e, i, o or u for a moment: the letter becomes à, è, ì, ò
+or ù (Italian accents), and no "eeee" comes out. Hold e longer and è becomes é (perché). Capitals
+work the same (È). A short press types the plain letter; Cmd+Z (Ctrl+Z on Linux) undoes one accent at a time.
+
+On a Mac, holding a key opens macOS's own accent menu by default instead of repeating it. For the
+plugin's direct accents, turn that off once and restart Orca:
+
+```sh
+defaults write -g ApplePressAndHoldEnabled -bool false
+```
+
+(`-bool true` brings the menu back.)
+
 ## Connect (the API key)
 
 1. In the panel, press **Open platform.morgen.so** and sign in with your Morgen account.

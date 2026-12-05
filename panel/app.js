@@ -2,6 +2,7 @@
 // worker (`orca.plugin.request`), which is the part that calls Morgen.
 // Screens: Connect -> Calendar (1 or 3 days) / Tasks, and the event and task pages.
 import { flushKeptNow, keep, kept, keptLoaded, loadKept, onKeptLate } from './keep.js'
+import { installAccents } from './accent.js'
 import { openLink as chooseLink } from './links.js'
 import {
   HOUR,
@@ -3256,3 +3257,6 @@ function mergeLate() {
   keepWhere()
 }
 void start()
+
+// Hold a vowel for its Italian accent (à è ì ò ù, then é), in every text box.
+installAccents()
