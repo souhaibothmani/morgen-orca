@@ -99,7 +99,9 @@ function fakeOrca({ storage: shared, auto = false } = {}) {
   return { ask, storage, shown, posts, callsOf }
 }
 
-const titles = (o) => o.shown.map((s) => s.title.split(' · ')[0])
+/** Orca's notification: "Calendar", then "event · when" over the place. */
+const lineOf = (s) => s.body.split('\n')[0]
+const titles = (o) => o.shown.map((s) => lineOf(s).split(' · ')[0])
 
 test('which events remind: timed, starting within 5 min, calendars on, not declined, cancelled or all-day', async () => {
   morgen.events = [
@@ -116,15 +118,15 @@ test('which events remind: timed, starting within 5 min, calendars on, not decli
   const o = fakeOrca()
   await checkReminders()
   assert.deepEqual(titles(o), ['Side call', 'Standup'], 'soonest first')
-  assert.deepEqual(o.shown[0], { title: 'Side call · in 3 min · 09:58–10:43', body: 'Room 4 · sam.side@gmail.com' })
-  assert.deepEqual(o.shown[1], { title: 'Standup · in 5 min · 10:00–10:30', body: 'Google Meet · sam@acme.com' })
+  assert.deepEqual(o.shown[0], { title: 'Calendar', body: 'Side call · in 3 min · 09:58–10:43\nRoom 4 · sam.side@gmail.com' })
+  assert.deepEqual(o.shown[1], { title: 'Calendar', body: 'Standup · in 5 min · 10:00–10:30\nGoogle Meet · sam@acme.com' })
   // Nothing more in the next check; 'Later' comes when its time is near.
   await checkReminders()
   assert.equal(o.shown.length, 2)
   clock = Date.parse('2026-12-02T10:15:00+01:00')
   await checkReminders()
   assert.deepEqual(titles(o).slice(2), ['Later'])
-  assert.match(o.shown[2].title, / · in 5 min · 10:20–10:50$/)
+  assert.match(lineOf(o.shown[2]), / · in 5 min · 10:20–10:50$/)
 })
 
 test('the per-calendar switch: defaults, kept by calendar id, and a hidden calendar is off unless chosen', async () => {
@@ -165,7 +167,7 @@ test('once per occurrence, also across a worker restart; a moved event reminds a
   clock = Date.parse('2026-12-02T09:58:00+01:00')
   await checkReminders()
   assert.equal(second.shown.length, 1)
-  assert.match(second.shown[0].title, /in 4 min · 10:02–10:32/)
+  assert.match(lineOf(second.shown[0]), /in 4 min · 10:02–10:32/)
 })
 
 test('worker off at reminder time: late reminder says the real minutes, "now" at 0, nothing once started', async () => {
@@ -173,7 +175,7 @@ test('worker off at reminder time: late reminder says the real minutes, "now" at
   clock = Date.parse('2026-12-02T09:57:50+01:00')
   const o = fakeOrca()
   await checkReminders()
-  assert.deepEqual(o.shown.map((s) => s.title), ['B · in 0 min · 09:58–10:28'.replace('in 0 min', 'now'), 'A · in 2 min · 10:00–10:30'])
+  assert.deepEqual(o.shown.map(lineOf), ['B · in 0 min · 09:58–10:28'.replace('in 0 min', 'now'), 'A · in 2 min · 10:00–10:30'])
   // The kept list is cut after its TTL.
   clock += 13 * 60 * MIN
   await checkReminders()

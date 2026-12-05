@@ -45,10 +45,11 @@ view, with your Morgen tasks.
   meeting reminds once, also after Orca restarts the plugin; if the plugin was off at the time and
   the meeting has not started yet, the reminder comes late and says the real minutes left.
   - **Native notifications** (Mac): run `brew install vjeantet/tap/alerter` once (alerter 26 or
-    later). The notification shows the Morgen icon, the title, `in 5 min · 10:30–11:00`, and the
-    place or the call (Google Meet, Zoom, Teams) with the calendar. A click brings Orca to the
+    later). The notification shows the Morgen icon and three lines: Calendar, then the title with
+    `in 5 min · 10:30–11:00`, then the place or the call (Google Meet, Zoom, Teams) with the calendar. A click brings Orca to the
     front on that meeting: its day, and its card with **Join**.
-  - Without alerter (or off a Mac), Orca's own notification shows instead; if you come back to the
+  - Without alerter (or off a Mac), Orca's own notification shows the same lines instead ("Calendar"
+    as its title, after the plugin id Orca puts in front); if you come back to the
     panel within a minute, it opens the meeting.
   - The worker reads this week (10 points per account) only when its copy is older than 10
     minutes and points allow; while the panel shows today, it reads nothing extra.
