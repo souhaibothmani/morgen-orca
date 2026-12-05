@@ -537,7 +537,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const serve: OrcaWorkerApi['panels']['handle'] = ((name: string, fn: (input: never, ctx: never) => unknown) =>
     orca.panels.handle(name as never, (async (input: never, ctx: never) => jsonOnly(await fn(input, ctx))) as never)) as never
   const auto = autoReminders
-  const notifier = createNotifier(orca as unknown as Parameters<typeof createNotifier>[0], 'morgen-orca', new URL('../assets/notify.png', import.meta.url), testNotify ?? {})
+  const notifier = createNotifier(orca as unknown as Parameters<typeof createNotifier>[0], 'morgen-orca', new URL('../assets/notify.png', import.meta.url), { app: 'Calendar', ...testNotify })
   const budget: Budget = { remaining: null, resetAt: 0 }
   /** New for each start of the worker: a panel copy from an earlier start never looks the same. */
   const life = Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
