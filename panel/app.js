@@ -1,10 +1,12 @@
 // The Morgen panel: plain DOM in Orca's sandboxed frame. It talks only to the plugin's own
 // worker (`orca.plugin.request`), which is the part that calls Morgen.
 // Screens: Connect -> Calendar (1 or 3 days) / Tasks, and the event and task pages.
+import { flushKeptNow, keep, kept, keptLoaded, loadKept, onKeptLate } from './keep.js'
 import { openLink as chooseLink } from './links.js'
 import {
   HOUR,
   MIN,
+  TIME_GROUP,
   addDays,
   alertLabel,
   applyPatch,
@@ -37,6 +39,7 @@ import {
   parseDuration,
   personColor,
   rangeLabel,
+  rebase,
   shiftDays,
   spanOf,
   taskDay,
@@ -50,13 +53,21 @@ import {
 
 const orca = window.orca
 const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone
-const VIEW_KEY = 'morgen.view'
-/** What the panel showed last (calendars, people, weeks on screen, tasks): drawn at once on the next start. */
-const SNAP_KEY = 'morgen.snapshot'
-/** A bigger snapshot is not kept (localStorage holds a few MB). */
-const SNAP_MAX = 1_500_000
+/**
+ * What the panel showed last (calendars, people, weeks on screen, tasks): drawn at once on the next
+ * start. In the plugin's storage, apart from keep.js's state: it is the big one.
+ */
+const SNAP_KEY = 'panel.snapshot'
+/** A bigger snapshot is not written (the plugin's storage is 5 MB in all, the worker's keys too). */
+const SNAP_MAX = 300_000
+/** A storage that does not answer does not hold the first screen back longer than this. */
+const LOAD_MS = 1500
+/** The longest text kept of one field of a draft. */
+const FIELD_MAX = 20_000
 /** An older snapshot is not drawn: what it shows is too far from today. */
 const SNAP_AGE = 7 * 24 * HOUR
+/** An older kept page (keep.js) does not come back: the draft is stale. */
+const PAGE_AGE = 7 * 24 * HOUR
 /** Weeks of events and of people's busy time kept in the panel (as the worker's KEEP_WEEKS). */
 const KEEP_WEEKS = 12
 const HOUR_PX = 48
@@ -135,18 +146,20 @@ function h(tag, props, ...children) {
 
 const today = () => dayKey(Date.now())
 
+/** The kept view (keep.js). The day shown and the grid's scroll come back the same day only. */
 function loadView() {
-  try {
-    const v = JSON.parse(localStorage.getItem(VIEW_KEY) || 'null')
-    if (v) return { days: v.days === 1 ? 1 : 3, tab: v.tab === 'tasks' ? 'tasks' : 'cal', start: today() }
-  } catch {}
-  return { days: 3, tab: 'cal', start: today() }
+  const v = kept('view')
+  if (!v || typeof v !== 'object') return { days: 3, tab: 'cal', start: today() }
+  const view = { days: v.days === 1 ? 1 : 3, tab: v.tab === 'tasks' ? 'tasks' : 'cal', start: today() }
+  if (v.on === today() && /^\d{4}-\d{2}-\d{2}$/.test(v.start ?? '')) {
+    view.start = v.start
+    if (typeof v.gridTop === 'number') S.gridTop = v.gridTop
+  }
+  return view
 }
 
 function saveView() {
-  try {
-    localStorage.setItem(VIEW_KEY, JSON.stringify({ days: S.view.days, tab: S.view.tab }))
-  } catch {}
+  keepWhere()
 }
 
 const S = {
@@ -162,7 +175,8 @@ const S = {
   people: [],
   /** `${email}|${week}` -> { blocks } or { error } */
   busy: {},
-  view: loadView(),
+  /** Read from keep.js at the start (see start()). */
+  view: { days: 3, tab: 'cal', start: today() },
   /** null, or the event / task page: { kind, ev | task, draft } */
   page: null,
   /** A card over the calendar: { kind: 'view', ev, anchor } or { kind: 'create', mode, draft, anchor }. */
@@ -293,18 +307,24 @@ function signedOut() {
   S.tasks = null
   S.tasksStamp = null
   S.page = null
+  pageToFind = null
+  S.pop = null
+  S.newTask = ''
   S.people = []
   S.busy = {}
   S.done = []
   usedAt.clear()
+  keep('lastCal', undefined)
   dropSnapshot()
 }
 
 // ---------- the snapshot: the last screen, drawn at once on the next start ----------
 
 let snapTimer = null
+/** Snapshot writes one after the other, so a drop is not undone by a write before it. */
+let snapWriting = Promise.resolve()
 
-/** Keeps what is shown now, a moment later (loads come in bursts). Only after good loads. */
+/** Keeps what is shown now, at most every 2 s (loads come in bursts). Only after good loads. */
 function saveSnapshot() {
   if (snapTimer) return
   snapTimer = setTimeout(() => {
@@ -312,28 +332,231 @@ function saveSnapshot() {
     if (!S.auth?.connected) return
     const weeks = {}
     for (const w of weeksFor(S.view.start, S.view.days)) if (S.weeks[w]) weeks[w] = S.weeks[w]
-    try {
-      const text = JSON.stringify({ auth: S.auth, cals: S.cals, people: S.people, weeks, tasks: S.tasks, savedAt: Date.now() })
-      if (text.length > SNAP_MAX) localStorage.removeItem(SNAP_KEY)
-      else localStorage.setItem(SNAP_KEY, text)
-    } catch {}
-  }, 1000)
+    let snap = { auth: S.auth, cals: S.cals, people: S.people, weeks, tasks: S.tasks, savedAt: Date.now() }
+    if (JSON.stringify(snap).length > SNAP_MAX) {
+      // Too big: the events go without their descriptions (the start loads them again).
+      const short = {}
+      for (const [w, data] of Object.entries(weeks)) short[w] = { ...data, events: (data.events ?? []).map(({ description, ...ev }) => ev) }
+      snap = { ...snap, weeks: short }
+    }
+    // Still too big: no snapshot rather than an old one (up to 7 days) drawn on the next start.
+    if (JSON.stringify(snap).length > SNAP_MAX) return dropSnapshot()
+    snapWriting = snapWriting.then(() => orca.storage.set(SNAP_KEY, snap)).catch(() => {})
+  }, 2000)
 }
 
-function readSnapshot() {
-  try {
-    const snap = JSON.parse(localStorage.getItem(SNAP_KEY) || 'null')
-    if (snap && snap.auth?.connected && Date.now() - snap.savedAt < SNAP_AGE) return snap
-  } catch {}
+async function readSnapshot() {
+  const reading = Promise.resolve()
+    .then(() => orca.storage.get(SNAP_KEY))
+    .catch(() => null)
+  const snap = await Promise.race([reading, new Promise((resolve) => setTimeout(() => resolve(null), LOAD_MS))])
+  if (snap && typeof snap === 'object' && snap.auth?.connected && Date.now() - snap.savedAt < SNAP_AGE) return snap
   return null
 }
 
 function dropSnapshot() {
   clearTimeout(snapTimer)
   snapTimer = null
-  try {
-    localStorage.removeItem(SNAP_KEY)
-  } catch {}
+  snapWriting = snapWriting.then(() => (orca.storage.delete ? orca.storage.delete(SNAP_KEY) : orca.storage.set(SNAP_KEY, null))).catch(() => {})
+}
+
+// ---------- where the person was: kept across panel switches (keep.js) ----------
+
+/** A copy of a draft or item that is safe to keep: no long text, no save flag. */
+function capped(value) {
+  if (typeof value === 'string') return value.length > FIELD_MAX ? value.slice(0, FIELD_MAX) : value
+  if (Array.isArray(value)) return value.map(capped)
+  if (!value || typeof value !== 'object') return value
+  const out = {}
+  for (const [k, v] of Object.entries(value)) if (k !== 'saving' && v !== undefined) out[k] = capped(v)
+  return out
+}
+
+/** The draft's fields that capped() shortens: on restore they take the item's value again. */
+const cutOf = (draft) => Object.keys(draft).filter((k) => typeof draft[k] === 'string' && draft[k].length > FIELD_MAX)
+
+/** What the task page shows for a task: also its base, to see later what the person changed. */
+function taskDraftOf(task) {
+  return {
+    title: task.title,
+    day: taskDay(task) ?? '',
+    time: hasTime(task) ? task.due.slice(11, 16) : '',
+    priority: task.priority || 0,
+    estimate: task.estimatedDuration || '',
+    description: task.description || ''
+  }
+}
+
+const draftFor = (kind, item) => (kind === 'event' ? draftOf(item) : taskDraftOf(item))
+
+/** The parts last handed to keep(), as text: an unchanged part is not written again. */
+const keptText = {}
+/**
+ * The stored parts are in and merged here: at the start when they came in time, else at the end
+ * of mergeLate. Not keptLoaded(): it turns true when a late read lands, before the merge.
+ */
+let keptIn = false
+/**
+ * `stamp`: the part carries `at`, the time it last changed. Before the stored parts are in
+ * (keptIn), a part first read as empty is not written: it would wipe the stored one.
+ */
+function keepPart(part, value, stamp = false) {
+  const text = JSON.stringify(value ?? null)
+  if (keptText[part] === text) return
+  if (value == null && keptText[part] === undefined && !keptIn) return
+  keptText[part] = text
+  keep(part, value && stamp ? { ...value, at: Date.now() } : value ?? undefined)
+}
+
+/**
+ * Keeps the view, the open page with its draft, the new-event card and the new task being typed.
+ * Called on every render and on input. The API key is never kept.
+ */
+function keepWhere() {
+  // Not before the kept state is read: a write now would replace it.
+  if (!restored) return
+  // Before the stored parts are in, the view only once the person changed it: else a late stored
+  // view would lose to the default one (keep.js keeps a part written here over the stored one).
+  if (keptIn || viewKey() !== startView) keepPart('view', { days: S.view.days, tab: S.view.tab, start: S.view.start, on: today(), gridTop: S.gridTop })
+  const p = S.page
+  let page = null
+  if (p && (p.kind === 'event' || p.kind === 'task')) {
+    const item = p.kind === 'event' ? p.ev : p.task
+    // Not the item itself (big): the draft at open, to tell on restore what the person changed.
+    const base = item ? capped(p.base ?? draftFor(p.kind, item)) : null
+    page = { kind: p.kind, id: item?.id ?? null, calendarId: p.ev?.calendarId ?? null, draft: capped(p.draft), base, cut: cutOf(p.draft), zone: ZONE }
+  }
+  // A kept page still waiting for its item stays stored as it is until the start finds it (or
+  // finds it gone): the panel closing or a load failing before then must not lose the draft.
+  if (S.page) pageToFind = null
+  if (!pageToFind) keepPart('page', page, true)
+  keepPart('pop', S.pop?.kind === 'create' ? { mode: S.pop.mode, draft: capped(S.pop.draft), anchor: S.pop.anchor ?? null } : null)
+  keepPart('newTask', S.newTask ? { text: capped(S.newTask), day: S.newTaskDay } : null)
+}
+
+/** The view as restoreWhere set it (days, tab, day shown): to tell if the person changed it. */
+let startView = null
+const viewKey = () => `${S.view.days}|${S.view.tab}|${S.view.start}`
+
+/** A kept page whose item the snapshot does not hold: opened once the start has found it. */
+let pageToFind = null
+/** Set once restoreWhere has run: keepWhere writes only after. */
+let restored = false
+
+/**
+ * Puts back what keepWhere kept. Before the first render: the item shown is the snapshot's copy,
+ * and the draft is brought up to it (rebase); checkRestored does it again with the worker's copy.
+ */
+function restoreWhere() {
+  restored = true
+  S.view = loadView()
+  startView = viewKey()
+  const nt = kept('newTask')
+  if (nt && typeof nt.text === 'string') {
+    S.newTask = nt.text
+    S.newTaskDay = typeof nt.day === 'string' ? nt.day : ''
+  }
+  const p = kept('page')
+  const recent = p && typeof p.at === 'number' && Date.now() - p.at < PAGE_AGE
+  // A page with an item needs its base: without it every field would look changed.
+  const based = p && (!p.id || (p.base && typeof p.base === 'object'))
+  if (recent && based && (p.kind === 'event' || p.kind === 'task') && p.draft && typeof p.draft === 'object') {
+    const draft = { ...p.draft }
+    const strings = (v) => (Array.isArray(v) ? v.filter((g) => typeof g === 'string') : [])
+    if (p.kind === 'event') draft.guests = strings(draft.guests)
+    if (!p.id) S.page = { kind: p.kind, ev: null, task: null, draft }
+    else {
+      const base = p.kind === 'event' ? { ...p.base, guests: strings(p.base.guests) } : { ...p.base }
+      // Another zone: the times of day are read again from the item, not those of an all-day event
+      // or of a task without a time (only a day).
+      const timed = p.kind === 'event' ? !base.allDay : !!base.time
+      const cut = [...strings(p.cut), ...(p.zone === ZONE || !timed ? [] : TIME_GROUP[p.kind])]
+      const item = p.kind === 'event' ? allEvents().find((e) => e.id === p.id && e.calendarId === p.calendarId) : findTask(p.id)
+      if (!item) pageToFind = { kind: p.kind, id: p.id, calendarId: p.calendarId, draft, base, cut }
+      else {
+        const next = draftFor(p.kind, item)
+        rebase(draft, base, next, cut)
+        S.page = p.kind === 'event' ? { kind: 'event', ev: item, draft, base: next } : { kind: 'task', task: item, draft, base: next }
+      }
+    }
+    return
+  }
+  const pop = kept('pop')
+  if (pop && (pop.mode === 'event' || pop.mode === 'task') && pop.draft && typeof pop.draft === 'object') {
+    const draft = { ...pop.draft, guests: Array.isArray(pop.draft.guests) ? pop.draft.guests : [] }
+    S.pop = { kind: 'create', mode: pop.mode, draft, anchor: typeof pop.anchor === 'number' ? pop.anchor : 80 }
+  }
+}
+
+/** The check on its way: one at a time (its own loads call it again, see loadWeeks). */
+let checking = null
+
+/**
+ * After the start: the item of a restored page is looked up again. Gone (deleted, its account
+ * removed): the main screen, quietly. Not known (a load failed): the page stays as it is, and a
+ * page still waiting for its item is looked up again after the next load that works.
+ */
+function checkRestored() {
+  checking ??= checkRestoredNow().finally(() => (checking = null))
+  return checking
+}
+
+async function checkRestoredNow() {
+  const fixCal = (d) => {
+    const ok = (S.cals?.calendars ?? []).some((c) => c.id === d?.calendarId && c.writable)
+    if (S.cals && d && !ok) d.calendarId = defaultCalendar()?.id ?? d.calendarId
+  }
+  if (S.pop?.kind === 'create') fixCal(S.pop.draft)
+  // The guests' busy time, as when the page or card is opened.
+  const d = S.page?.draft ?? (S.pop?.kind === 'create' ? S.pop.draft : null)
+  if (d?.guests?.length && d.date) void loadBusy(false, d.guests, [weekOf(d.date)])
+  // pageToFind stays set until the item is found or known gone: keepWhere leaves the stored page.
+  const wanted = pageToFind
+  const page = S.page ?? (S.pop ? null : wanted)
+  if (!page || !S.auth?.connected) return
+  const shown = page === S.page
+  const item = page.kind === 'event' ? page.ev : page.task
+  const id = item?.id ?? page.id
+  // A new event or task: only its calendar may be gone.
+  if (!id) return fixCal(page.draft)
+  let fresh
+  if (page.kind === 'event') {
+    const cal = item?.calendarId ?? page.calendarId
+    const same = (e) => e.id === id && e.calendarId === cal
+    fresh = allEvents().find(same)
+    if (!fresh) {
+      // Its week as the kept copy has it: an event moved to another week meanwhile is not found
+      // there and the page closes (the fallback: what was typed is lost, nothing wrong is saved).
+      // A page still waiting for its item: the week of its base (the event's day at open).
+      let weeks = weeksFor(S.view.start, S.view.days)
+      try {
+        if (item) weeks = [weekOf(dayKey(spanOf(item).startMs))]
+        else if (/^\d{4}-\d{2}-\d{2}$/.test(page.base?.date ?? '')) weeks = [weekOf(page.base.date)]
+      } catch {}
+      const missing = weeks.filter((w) => !S.weeks[w])
+      if (missing.length) await loadWeeks(false, missing)
+      if (!weeks.every((w) => S.weeks[w])) return
+      fresh = allEvents().find(same)
+    }
+  } else {
+    if (!S.tasks) return
+    fresh = findTask(id)
+  }
+  // Something else was opened meanwhile: leave it.
+  if (shown ? S.page !== page : S.page || S.pop) return
+  pageToFind = null
+  if (!fresh) {
+    if (shown) S.page = null
+    return render()
+  }
+  // The draft was born from an older copy: what the person did not change follows the item now.
+  const next = draftFor(page.kind, fresh)
+  rebase(page.draft, page.base, next, page.cut)
+  if (shown) {
+    page[page.kind === 'event' ? 'ev' : 'task'] = fresh
+    page.base = next
+  } else S.page = page.kind === 'event' ? { kind: 'event', ev: fresh, draft: page.draft, base: next } : { kind: 'task', task: fresh, draft: page.draft, base: next }
+  render()
 }
 
 async function loadCals(fresh = false) {
@@ -400,6 +623,7 @@ async function loadWeeks(fresh = false, extra = []) {
   const weeks = [...new Set([...weeksFor(S.view.start, S.view.days), ...extra])]
   const mark = edits
   let changed = false
+  let got = false
   await Promise.all(
     weeks.map(async (week) => {
       usedAt.set(week, Date.now())
@@ -407,6 +631,7 @@ async function loadWeeks(fresh = false, extra = []) {
       const mine = kept && kept.asked === asked
       // `have`: the worker answers { same: true } when its copy is the one shown here.
       const answer = await run(() => request('events.week', { week, ...weekSpan(week), accounts, fresh, have: mine ? kept.stamp : undefined }), true)
+      if (answer) got = true
       if (!answer || answer.same) return
       // An answer asked before a change made here may not have it yet: keep the copy shown
       // (the next poll brings Morgen's), unless there is none.
@@ -420,6 +645,8 @@ async function loadWeeks(fresh = false, extra = []) {
     render()
     saveSnapshot()
   }
+  // A kept page whose item an earlier load could not find (it failed): looked up again now.
+  if (got && pageToFind) void checkRestored()
   // Availability is not read again on Refresh: it is the most expensive part (10 points a person a week).
   void loadBusy(false)
 }
@@ -447,6 +674,7 @@ async function loadTasks(fresh = false) {
     render()
     saveSnapshot()
   }
+  if (pageToFind) void checkRestored()
 }
 
 /** The busy time of every watched person (and the event page's guests) for the weeks needed. */
@@ -786,10 +1014,7 @@ function nextHalfHour() {
 /** The calendar new events go to: the one picked last, else the first writable default. */
 function defaultCalendar() {
   const cals = (S.cals?.calendars ?? []).filter((c) => c.writable)
-  let last
-  try {
-    last = localStorage.getItem('morgen.lastCal')
-  } catch {}
+  const last = kept('lastCal')
   return cals.find((c) => c.id === last) ?? cals.find((c) => c.isDefault && !hidden().has(c.id)) ?? cals.find((c) => c.isDefault) ?? cals[0] ?? null
 }
 
@@ -833,7 +1058,8 @@ function openEvent(ev, anchor) {
 }
 
 function openEventPage(ev) {
-  S.page = { kind: 'event', ev, draft: { ...draftOf(ev), guestInput: '' } }
+  const base = draftOf(ev)
+  S.page = { kind: 'event', ev, draft: { ...base, guestInput: '' }, base }
   S.menu = null
   S.deleteArmed = false
   render()
@@ -841,19 +1067,8 @@ function openEventPage(ev) {
 }
 
 function openTask(task) {
-  const day = taskDay(task) ?? ''
-  S.page = {
-    kind: 'task',
-    task,
-    draft: {
-      title: task.title,
-      day,
-      time: hasTime(task) ? task.due.slice(11, 16) : '',
-      priority: task.priority || 0,
-      estimate: task.estimatedDuration || '',
-      description: task.description || ''
-    }
-  }
+  const base = taskDraftOf(task)
+  S.page = { kind: 'task', task, draft: { ...base }, base }
   S.menu = null
   S.deleteArmed = false
   render()
@@ -1277,7 +1492,8 @@ function calendarView() {
       {
         class: 'grid-scroll',
         key: 'grid',
-        onscroll: (e) => (S.gridTop = e.currentTarget.scrollTop)
+        // A scroll that lands after the grid left the screen (a page opened at once) reads 0: not kept.
+        onscroll: (e) => e.currentTarget.isConnected && (S.gridTop = e.currentTarget.scrollTop)
       },
       h(
         'div',
@@ -1821,9 +2037,7 @@ function createEvent(d) {
     progress: null
   }
   placeEvent(tmp)
-  try {
-    localStorage.setItem('morgen.lastCal', cal.id)
-  } catch {}
+  keep('lastCal', cal.id)
   void saveLater(
     `New event "${title}"`,
     () => request('event.create', input),
@@ -2203,9 +2417,7 @@ function planTask(d, onFail) {
   }
   keepTask(tmpTask)
   placeEvent(tmpEvent)
-  try {
-    localStorage.setItem('morgen.lastCal', cal.id)
-  } catch {}
+  keep('lastCal', cal.id)
   void saveLater(
     `New task "${input.title}"`,
     () => request('task.plan', { task: input, event: { accountId: cal.accountId, calendarId: cal.id, start: timing.start, timeZone: timing.timeZone, duration: timing.duration, allDay: false } }),
@@ -2260,7 +2472,7 @@ function placePop() {
 // ---------- the event page ----------
 
 function eventPage() {
-  const { ev, draft: d } = S.page
+  const { ev, draft: d, base } = S.page
   const cals = (S.cals?.calendars ?? []).filter((c) => c.writable || (ev && c.id === ev.calendarId))
   const cal = calsById().get(d.calendarId)
   const readOnly = ev ? !canWrite(ev) : false
@@ -2303,7 +2515,7 @@ function eventPage() {
       () => {
         placeEvent(ev)
         // What was typed comes back with the page.
-        if (!S.pop && !S.page) S.page = { kind: 'event', ev, draft: d }
+        if (!S.pop && !S.page) S.page = { kind: 'event', ev, draft: d, base }
       },
       { key: ev.id, shown: next, current: () => findEvent(ev.id) }
     )
@@ -2806,6 +3018,7 @@ function render() {
   }
   placePop()
   lastScreen = where
+  keepWhere()
   if (key && document.activeElement !== active) {
     const again = root.querySelector(`[data-k="${CSS.escape(key)}"]`)
     if (again && !again.disabled) {
@@ -2977,13 +3190,69 @@ async function boot() {
   takePending()
 }
 
-const snap = readSnapshot()
-if (snap) {
-  S.auth = snap.auth
-  S.cals = snap.cals ?? null
-  S.people = Array.isArray(snap.people) ? snap.people : []
-  S.weeks = snap.weeks && typeof snap.weeks === 'object' ? snap.weeks : {}
-  S.tasks = Array.isArray(snap.tasks) ? snap.tasks : null
+// What is typed is kept as it is typed (keep.js waits a moment); the grid's scroll on hiding.
+document.addEventListener('input', () => keepWhere())
+document.addEventListener('change', () => keepWhere())
+// keep.js's own pagehide listener ran first (imported before): what keepWhere adds now (the grid's
+// scroll) is written at once too, not left in the queue of a panel that is closing.
+const keepNow = () => {
+  keepWhere()
+  flushKeptNow()
 }
-render()
-void boot()
+addEventListener('pagehide', keepNow)
+document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && keepNow())
+
+/**
+ * The first screen waits for the kept state and the snapshot (read together), so it opens where
+ * the person was instead of the main screen first. Then the worker (boot).
+ */
+async function start() {
+  // Registered first: the stored parts may come in late (a slow or failed read; keep.js tries again).
+  onKeptLate(mergeLate)
+  const [, snap] = await Promise.all([loadKept(), readSnapshot()])
+  if (snap) {
+    S.auth = snap.auth
+    S.cals = snap.cals ?? null
+    S.people = Array.isArray(snap.people) ? snap.people : []
+    S.weeks = snap.weeks && typeof snap.weeks === 'object' ? snap.weeks : {}
+    S.tasks = Array.isArray(snap.tasks) ? snap.tasks : null
+  }
+  restoreWhere()
+  // In time (or late, before this ran: then restoreWhere read them already).
+  if (keptLoaded()) keptIn = true
+  render()
+  const view = viewKey()
+  await boot()
+  booted = true
+  // The view changed during the start (stored parts that came in late): its weeks too.
+  if (viewKey() !== view) void loadWeeks()
+  await checkRestored()
+}
+
+/** The start's worker call is done: checkRestored can look the items up (start() does it once). */
+let booted = false
+
+/**
+ * The stored parts came in after the start gave up waiting (keep.js calls it once, in the same task:
+ * no click or key between). Nothing opened meanwhile: they are put back as at a normal start. Else
+ * what is on screen now wins, and is written over them.
+ */
+function mergeLate() {
+  // Before restoreWhere: it reads them itself.
+  if (!restored || keptIn) return
+  const idle = !S.page && !S.pop && !S.newTask && !pageToFind && viewKey() === startView
+  if (idle) {
+    const view = viewKey()
+    restoreWhere()
+    keptIn = true
+    render()
+    // Before the end of the start: start() loads the weeks of a changed view and does the check.
+    if (!booted) return
+    if (viewKey() !== view) void loadWeeks()
+    void checkRestored()
+    return
+  }
+  keptIn = true
+  keepWhere()
+}
+void start()

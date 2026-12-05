@@ -483,3 +483,40 @@ export function applyPatch(ev, patch) {
   next.participants = people
   return next
 }
+
+// ---------- drafts kept across restarts ----------
+
+/**
+ * The draft's fields that together say when: an event's day, times and all-day, a task's due.
+ * They hold times of day in the viewer's zone, and they move as one: half of a group from the
+ * draft and half from the item would make a span nobody asked for.
+ */
+export const TIME_GROUP = { event: ['allDay', 'date', 'endDate', 'startTime', 'endTime'], task: ['day', 'time'] }
+
+/**
+ * Brings a draft born from an older copy of its item up to the item now (`next`, its draft): a
+ * field the person did not change (still as in `base`, the draft at open) or that was cut takes
+ * the item's value, so the save does not send old values back (a guest added elsewhere uninvited,
+ * a moved event moved back). Guests merge: the ones the person added or removed stay so. The time
+ * fields go as one group (TIME_GROUP): any of them changed keeps the draft's whole group, else the
+ * whole group comes from the item. Changes `draft` in place.
+ */
+export function rebase(draft, base, next, cut = []) {
+  if (!base) return draft
+  const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+  const group = [TIME_GROUP.event, TIME_GROUP.task].find((g) => g.some((k) => k in next)) ?? []
+  const fromItem = (k) => cut.includes(k) || same(draft[k], base[k])
+  const groupFromItem = group.every((k) => !(k in next) || fromItem(k)) || group.some((k) => cut.includes(k))
+  for (const k of Object.keys(next)) {
+    if (group.includes(k)) {
+      if (groupFromItem) draft[k] = next[k]
+    } else if (fromItem(k)) draft[k] = next[k]
+    else if (k === 'guests' && Array.isArray(draft.guests) && Array.isArray(base.guests) && Array.isArray(next.guests)) {
+      const had = new Set(base.guests)
+      const wanted = new Set(draft.guests)
+      const kept = next.guests.filter((g) => !had.has(g) || wanted.has(g))
+      draft.guests = [...kept, ...draft.guests.filter((g) => !had.has(g) && !kept.includes(g))]
+    }
+  }
+  return draft
+}

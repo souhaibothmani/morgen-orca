@@ -2,11 +2,11 @@
 // every screen plus the checks a unit test cannot see (drag, menus, the event page, focus).
 //
 //   python3 -m http.server 8781 --bind 127.0.0.1 --directory .   (from the repo root)
-//   CHROME=/path/to/chrome-headless-shell node dev/check.mjs out/
+//   CHROME=/path/to/chrome-headless-shell node dev/check.mjs out/   (PORT=… for another port)
 // Needs playwright-core next to it (npm i --no-save playwright-core); not a repo dependency.
 import { chromium } from 'playwright-core'
 const out = process.argv[2] || '.'
-const url = 'http://127.0.0.1:8781/dev/harness.html'
+const url = `http://127.0.0.1:${process.env.PORT || 8781}/dev/harness.html`
 const browser = await chromium.launch({ executablePath: process.env.CHROME })
 const page = await browser.newPage({ viewport: { width: 380, height: 800 }, deviceScaleFactor: 2 })
 const errors = []
@@ -490,6 +490,212 @@ await page.click('[aria-label="Delete task"]')
 await page.waitForTimeout(150)
 ok((await calls('task.delete'))[0]?.id === 'k5', 'delete asks twice then deletes')
 
+// ---------- where the person was: back after Orca closes the panel (a reload here) ----------
+const keptState = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('orca.panel.kept') ?? 'null'))
+const reloadKept = async () => {
+  await page.waitForTimeout(450)
+  await page.reload()
+  await page.waitForSelector('.frame')
+}
+await page.click('.tabs button:has-text("Calendar")')
+await page.waitForSelector('.grid .ev')
+await page.click('.ev:has-text("Quick check") .ev-title')
+await page.waitForSelector('.pop-card')
+await page.click('.pop-card button:has-text("More")')
+await page.waitForSelector('[data-k="ev-title"]')
+await page.fill('[data-k="ev-title"]', 'Quick check with Robin')
+await page.fill('[aria-label="Description"]', 'Half-typed notes for the call')
+await reloadKept()
+ok(!(await page.isVisible('.grid')), 'after a reload the first screen is not the calendar')
+await page.waitForSelector('[data-k="ev-title"]')
+ok((await page.inputValue('[data-k="ev-title"]')) === 'Quick check with Robin' && (await page.inputValue('[aria-label="Description"]')) === 'Half-typed notes for the call', 'the event page and its draft come back')
+await page.waitForTimeout(300)
+ok(await page.isVisible('[data-k="ev-title"]'), 'and stay once the worker has answered (the event still exists)')
+await page.keyboard.press('Escape')
+await page.waitForSelector('.grid .ev')
+await reloadKept()
+await page.waitForSelector('.grid .ev')
+ok(!(await page.isVisible('[data-k="ev-title"]')) && !(await keptState())?.page, 'a page closed without saving stays closed, its draft dropped')
+
+// The new-event card comes back with its title.
+await page.waitForTimeout(300)
+const c3 = await box('.grid .col')
+const g3 = await box('[data-k="grid"]')
+const st3 = await page.evaluate(() => document.querySelector('[data-k="grid"]').scrollTop)
+await page.mouse.click(c3.x + 20, g3.y + 20 * 48 - st3 + 2)
+await page.waitForSelector('.pop-card [data-k="quick-title"]')
+await page.fill('[data-k="quick-title"]', 'Plan the offsite')
+await reloadKept()
+await page.waitForSelector('.pop-card [data-k="quick-title"]')
+ok((await page.inputValue('[data-k="quick-title"]')) === 'Plan the offsite', 'the new-event card comes back with what was typed')
+await page.keyboard.press('Escape')
+await page.waitForTimeout(100)
+
+// The Tasks tab, a task page and the new task being typed.
+await page.click('.tabs button:has-text("Tasks")')
+await page.fill('[aria-label="New task"]', 'Water the ferns')
+await page.click('.task-main:has-text("Book flights")')
+await page.waitForSelector('[data-k="task-title"]')
+await page.fill('[data-k="task-title"]', 'Book flights to Lisbon')
+await reloadKept()
+await page.waitForSelector('[data-k="task-title"]')
+ok((await page.inputValue('[data-k="task-title"]')) === 'Book flights to Lisbon', 'the task page and its draft come back')
+await page.keyboard.press('Escape')
+await page.waitForSelector('[aria-label="New task"]')
+ok((await page.inputValue('[aria-label="New task"]')) === 'Water the ferns', 'the Tasks tab and the new task being typed come back')
+await page.fill('[aria-label="New task"]', '')
+
+// The kept item is gone (deleted elsewhere): the main screen, no error.
+await page.click('.task-main:has-text("Book flights")')
+await page.waitForSelector('[data-k="task-title"]')
+await page.waitForTimeout(450)
+await page.evaluate(() => {
+  const k = JSON.parse(sessionStorage.getItem('orca.panel.kept'))
+  k.page.id = 'k-gone'
+  sessionStorage.setItem('orca.panel.kept', JSON.stringify(k))
+})
+await page.reload()
+await page.waitForSelector('[aria-label="New task"]')
+// The stored page is removed once the start knows the task is gone (then keep.js's 300 ms).
+await page.waitForTimeout(700)
+ok(!(await page.isVisible('[data-k="task-title"]')) && !(await keptState())?.page, 'a kept task that is gone: the task list instead')
+await page.click('.tabs button:has-text("Calendar")')
+await page.click('.ev:has-text("Quick check") .ev-title')
+await page.click('.pop-card button:has-text("More")')
+await page.waitForSelector('[data-k="ev-title"]')
+await page.waitForTimeout(450)
+await page.evaluate(() => {
+  const k = JSON.parse(sessionStorage.getItem('orca.panel.kept'))
+  k.page.id = 'e-gone'
+  sessionStorage.setItem('orca.panel.kept', JSON.stringify(k))
+})
+await page.reload()
+await page.waitForSelector('.grid .ev')
+await page.waitForTimeout(300)
+ok(!(await page.isVisible('[data-k="ev-title"]')), 'a kept event that is gone: the calendar instead')
+
+// A kept page whose item changed elsewhere meanwhile: the save sends only what the person typed.
+const dayIn = (n) =>
+  page.evaluate((n) => {
+    const d = new Date()
+    d.setDate(d.getDate() + n)
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  }, n)
+const elsewhere = (x) => page.evaluate((x) => sessionStorage.setItem('dev.elsewhere', JSON.stringify(x)), x)
+await page.click('.ev:has-text("Quick check") .ev-title')
+await page.click('.pop-card button:has-text("More")')
+await page.waitForSelector('[data-k="ev-title"]')
+await elsewhere({ events: { 'Quick check': { start: `${await dayIn(2)}T10:00:00`, guests: ['pat.smith@acme.com'] } } })
+await reloadKept()
+await page.waitForSelector('[data-k="ev-title"]')
+await page.waitForTimeout(300)
+ok((await page.inputValue('[aria-label="Start"]')) === '10:00' && (await page.locator('.guest').count()) === 1, 'a restored event page follows the event as it is now (moved, a guest added)')
+await page.fill('[data-k="ev-title"]', 'Quick check, renamed')
+await clearCalls()
+await page.click('.page button.btn.primary')
+await page.waitForTimeout(200)
+const ru = await calls('event.update')
+ok(ru.length === 1 && JSON.stringify(Object.keys(ru[0].patch)) === '["title"]', 'and its save sends only the title: ' + JSON.stringify(ru[0]?.patch))
+
+await page.click('.tabs button:has-text("Tasks")')
+await page.click('.task-main:has-text("Book flights")')
+await page.waitForSelector('[data-k="task-title"]')
+await elsewhere({ tasks: { k2: { priority: 1, due: `${await dayIn(3)}T23:59:59` } } })
+await reloadKept()
+await page.waitForSelector('[data-k="task-title"]')
+await page.waitForTimeout(300)
+ok((await page.inputValue('[aria-label="Priority"]')) === '1', 'a restored task page follows the task as it is now')
+await page.fill('[data-k="task-title"]', 'Book flights, renamed')
+await clearCalls()
+await page.click('.page button.btn.primary')
+await page.waitForTimeout(200)
+const rt = await calls('task.update')
+ok(rt.length === 1 && JSON.stringify(Object.keys(rt[0].patch)) === '["title"]', 'and its save sends only the title: ' + JSON.stringify(rt[0]?.patch))
+
+// The end changed here, the event moved elsewhere: the time fields go as one group, so the save
+// sends the draft's own span (09:00-09:30), not the moved start with the typed end (19.5 h).
+await page.click('.tabs button:has-text("Calendar")')
+await page.waitForSelector('.grid .ev')
+await page.click('.ev:has-text("Quick check") .ev-title')
+await page.click('.pop-card button:has-text("More")')
+await page.waitForSelector('[data-k="ev-title"]')
+await page.fill('.page [aria-label="End"]', '09:30')
+await elsewhere({ events: { 'Quick check': { start: `${await dayIn(2)}T14:00:00` } } })
+await reloadKept()
+await page.waitForSelector('[data-k="ev-title"]')
+await page.waitForTimeout(300)
+ok((await page.inputValue('.page [aria-label="Start"]')) === '09:00' && (await page.inputValue('.page [aria-label="End"]')) === '09:30', 'a changed end keeps its own start when the event moved elsewhere')
+await clearCalls()
+await page.click('.page button.btn.primary')
+await page.waitForTimeout(200)
+const rg = (await calls('event.update'))[0]?.patch
+ok(rg?.start === `${await dayIn(2)}T09:00:00` && rg?.duration === 'PT30M', 'and its save sends a sane span: ' + JSON.stringify(rg))
+
+// A kept page whose item the snapshot does not hold, and a start that has not answered yet: the
+// stored page stays (the first render does not remove it), so a panel closed then keeps the draft.
+await page.addInitScript(() => {
+  if (location.hash.includes('slowkept')) window.__slow = 'panel.boot'
+})
+await page.click('.ev:has-text("Quick check") .ev-title')
+await page.click('.pop-card button:has-text("More")')
+await page.waitForSelector('[data-k="ev-title"]')
+await page.fill('[data-k="ev-title"]', 'Quick check, still typing')
+await page.waitForTimeout(450)
+await page.evaluate(() => {
+  sessionStorage.removeItem('orca.panel.snapshot')
+  history.replaceState(null, '', '#slowkept')
+})
+await page.reload()
+await page.waitForTimeout(300)
+ok((await keptState())?.page?.draft?.title === 'Quick check, still typing', 'a page waiting for its item is not removed from storage by the first render')
+await page.evaluate(() => history.replaceState(null, '', location.pathname))
+await page.reload()
+await page.waitForSelector('[data-k="ev-title"]')
+ok((await page.inputValue('[data-k="ev-title"]')) === 'Quick check, still typing', 'and the draft comes back on the next start')
+await page.keyboard.press('Escape')
+await page.waitForSelector('.grid .ev')
+
+// A storage that answers after keep.js gave up waiting (3 s): the first renders do not wipe the
+// stored page, and it comes back when the parts come in (nothing was opened meanwhile).
+await page.addInitScript(() => {
+  if (location.hash.includes('slowstore')) window.__keptDelay = 3500
+})
+await page.click('.tabs button:has-text("Tasks")')
+await page.click('.task-main:has-text("Book flights")')
+await page.waitForSelector('[data-k="task-title"]')
+await page.fill('[data-k="task-title"]', 'Book flights, slow storage')
+await page.waitForTimeout(450)
+await page.evaluate(() => history.replaceState(null, '', '#slowstore'))
+await page.reload()
+await page.waitForTimeout(3300)
+ok((await keptState())?.page?.draft?.title === 'Book flights, slow storage', 'a slow storage: the stored page is not wiped before it answers')
+await page.waitForSelector('[data-k="task-title"]', { timeout: 3000 })
+ok((await page.inputValue('[data-k="task-title"]')) === 'Book flights, slow storage', 'and the page comes back with its draft when the storage answers')
+await page.waitForTimeout(700)
+ok((await keptState())?.page?.draft?.title === 'Book flights, slow storage' && (await keptState())?.view?.tab === 'tasks', 'and it is still stored after the next renders, the Tasks tab too')
+await page.evaluate(() => history.replaceState(null, '', location.pathname))
+await page.keyboard.press('Escape')
+await page.waitForSelector('[aria-label="New task"]')
+
+// A new event saved from its page, then the panel closes at once: it does not come back.
+await page.click('.tabs button:has-text("Calendar")')
+await page.waitForSelector('.grid .ev')
+const c4 = await box('.grid .col')
+const g4 = await box('[data-k="grid"]')
+const st4 = await page.evaluate(() => document.querySelector('[data-k="grid"]').scrollTop)
+await page.mouse.click(c4.x + 20, g4.y + 20 * 48 - st4 + 2)
+await page.waitForSelector('.pop-card [data-k="quick-title"]')
+await page.fill('[data-k="quick-title"]', 'Pack the van')
+await page.click('text=Find a time and more')
+await page.waitForSelector('text=New event')
+await clearCalls()
+await page.click('.page button.btn.primary')
+const sent = (await calls('event.create')).length
+await page.reload()
+await page.waitForSelector('.grid')
+await page.waitForTimeout(300)
+ok(sent === 1 && (await calls('event.create')).length === 0 && !(await page.isVisible('text=New event')) && !(await keptState())?.page, 'a new event saved just before a reload: created once, its page not back')
+
 // ---------- the start: the snapshot at once, then one worker call ----------
 await page.addInitScript(() => {
   if (location.hash.includes('slowboot')) window.__slow = 'panel.boot'
@@ -498,8 +704,8 @@ await page.goto(url)
 await page.click('.tabs button:has-text("Calendar")')
 await page.waitForSelector('.grid .ev')
 // The snapshot is written a moment after a load.
-await page.waitForTimeout(1300)
-ok(await page.evaluate(() => !!localStorage.getItem('morgen.snapshot')), 'a snapshot is kept after a load')
+await page.waitForTimeout(2300)
+ok(await page.evaluate(() => !!sessionStorage.getItem('orca.panel.snapshot')), 'a snapshot is kept after a load')
 await page.goto(url + '#slowboot')
 await page.waitForSelector('.grid .ev', { timeout: 600 })
 ok(!(await page.isVisible('text=Loading…')), 'the snapshot draws the calendar before the worker answers')
@@ -516,7 +722,7 @@ ok((await page.locator('[aria-label="Refresh"].spin').count()) === 0, 'and stops
 await page.evaluate(() => (window.__slow = null))
 await page.evaluate(() => window.__emit('auth.changed', { connected: false, storedIn: null }))
 await page.waitForSelector('text=Connect Morgen')
-ok(await page.evaluate(() => localStorage.getItem('morgen.snapshot') === null), 'disconnected: the snapshot is gone')
+ok(await page.evaluate(() => sessionStorage.getItem('orca.panel.snapshot') === null), 'disconnected: the snapshot is gone')
 
 // ---------- light theme ----------
 await page.goto(url + '?light#light-people')

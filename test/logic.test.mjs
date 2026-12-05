@@ -6,6 +6,7 @@ import {
   DAY,
   HOUR,
   MIN,
+  TIME_GROUP,
   addDays,
   alertLabel,
   applyPatch,
@@ -26,6 +27,7 @@ import {
   msToLocal,
   parseDuration,
   rangeLabel,
+  rebase,
   spanOf,
   taskDay,
   taskSections,
@@ -231,4 +233,58 @@ test('spanOf is worked out once per event object; a changed event is a new objec
   assert.equal(spanOf(e), spanOf(e), 'the same answer')
   const later = { ...e, start: '2026-12-02T12:00:00' }
   assert.equal(spanOf(later).startMs - spanOf(e).startMs, 2 * HOUR)
+})
+
+// A kept draft brought up to the item as it is now (rebase): Mon 9-10 was the event at open.
+const monday = () => ev({ start: '2026-11-30T09:00:00', participants: [{ key: 'k1', email: 'robin@acme.com' }, { key: 'k2', email: 'kim@acme.com' }] })
+
+test('rebase: guests the person removed stay removed, guests added elsewhere stay', () => {
+  const base = draftOf(monday())
+  const draft = { ...base, guests: ['kim@acme.com', 'pat@acme.com'] }
+  const now = ev({ ...monday(), participants: [{ key: 'k1', email: 'robin@acme.com' }, { key: 'k2', email: 'kim@acme.com' }, { key: 'k3', email: 'lee@acme.com' }] })
+  rebase(draft, base, draftOf(now))
+  assert.deepEqual(draft.guests, ['kim@acme.com', 'lee@acme.com', 'pat@acme.com'])
+  const patch = eventPatch(now, draft, 'Europe/Brussels')
+  assert.deepEqual([patch.invite, patch.uninvite], [['pat@acme.com'], ['k1']])
+})
+
+test('rebase: the time fields go as one group, so a changed end and a move elsewhere do not mix', () => {
+  const base = draftOf(monday())
+  const draft = { ...base, endTime: '11:00' }
+  const now = ev({ ...monday(), start: '2026-12-02T14:00:00' })
+  rebase(draft, base, draftOf(now))
+  assert.deepEqual([draft.date, draft.startTime, draft.endTime], ['2026-11-30', '09:00', '11:00'], "the draft's own times")
+  const patch = eventPatch(now, draft, 'Europe/Brussels')
+  assert.deepEqual([patch.start, patch.duration], ['2026-11-30T09:00:00', 'PT2H'], 'a sane span, not Wed 14:00-11:00')
+})
+
+test('rebase: untouched times and fields follow the item, changed fields stay', () => {
+  const base = draftOf(monday())
+  const draft = { ...base, title: 'Mine', guestInput: 'pa' }
+  const now = ev({ ...monday(), start: '2026-12-02T14:00:00', title: 'Theirs', location: 'Room 4' })
+  rebase(draft, base, draftOf(now))
+  assert.deepEqual([draft.date, draft.startTime, draft.endTime], ['2026-12-02', '14:00', '15:00'])
+  assert.deepEqual([draft.title, draft.location, draft.guestInput], ['Mine', 'Room 4', 'pa'])
+  assert.deepEqual(eventPatch(now, draft, 'Europe/Brussels'), { title: 'Mine' })
+})
+
+test('rebase: a cut field takes the item value, a changed zone resets the whole time group', () => {
+  const base = draftOf(monday())
+  const draft = { ...base, description: 'x'.repeat(10), startTime: '08:00' }
+  const now = ev({ ...monday(), start: '2026-12-02T14:00:00', description: 'the long one' })
+  rebase(draft, base, draftOf(now), ['description', ...TIME_GROUP.event])
+  assert.equal(draft.description, 'the long one')
+  assert.deepEqual([draft.date, draft.startTime, draft.endTime], ['2026-12-02', '14:00', '15:00'])
+  assert.equal(eventPatch(now, draft, 'Europe/Brussels'), null)
+})
+
+test('rebase: a task day and time move together', () => {
+  const base = { title: 'T', day: '2026-11-30', time: '09:00', priority: 0, estimate: '', description: '' }
+  const draft = { ...base, time: '10:00' }
+  rebase(draft, base, { ...base, day: '2026-12-02', time: '', priority: 2 })
+  assert.deepEqual([draft.day, draft.time, draft.priority], ['2026-11-30', '10:00', 2])
+  const untouched = { ...base }
+  rebase(untouched, base, { ...base, day: '2026-12-02', time: '' })
+  assert.deepEqual([untouched.day, untouched.time], ['2026-12-02', ''])
+  assert.equal(rebase(untouched, null, base), untouched, 'no base: left as it is')
 })

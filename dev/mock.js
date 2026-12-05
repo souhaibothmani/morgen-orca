@@ -91,6 +91,14 @@ let tasks = [
   { id: 'k4', title: 'Renew passport', description: '', due: `${day(1)}T23:59:59`, timeZone: null, priority: 9, progress: 'needs-action', estimatedDuration: null, scheduled: false, updated: null },
   { id: 'k5', title: 'Read the onboarding doc', description: '', due: null, timeZone: null, priority: 0, progress: 'needs-action', estimatedDuration: null, scheduled: false, updated: null }
 ]
+// dev/check.mjs: a change made elsewhere (another device) before this start, used once.
+// `guests` stands for the participants: you plus these, invited.
+const elsewhere = JSON.parse(sessionStorage.getItem('dev.elsewhere') ?? 'null')
+if (elsewhere) {
+  sessionStorage.removeItem('dev.elsewhere')
+  for (const [title, { guests, ...x }] of Object.entries(elsewhere.events ?? {})) Object.assign(events.find((e) => e.title === title), x, guests ? { participants: [me, ...guests.map((g) => p(g, 'needs-action'))] } : {})
+  for (const [id, x] of Object.entries(elsewhere.tasks ?? {})) Object.assign(tasks.find((t) => t.id === id), x)
+}
 let connected = !location.hash.includes('connect')
 const robinBusy = [
   { start: `${day(0)}T09:00:00`, timeZone: ZONE, duration: 'PT1H', allDay: false, free: false, title: 'Client call' },
@@ -197,8 +205,13 @@ window.orca = {
     on: (e, fn) => ((handlers[e] ||= []).push(fn), { dispose() {} })
   },
   storage: {
-    get: async (k) => JSON.parse(sessionStorage.getItem('orca.' + k) ?? 'null'),
-    set: async (k, v) => sessionStorage.setItem('orca.' + k, JSON.stringify(v))
+    // dev/check.mjs sets __keptDelay to see a storage that answers after keep.js gave up waiting.
+    get: async (k) => {
+      if (k === 'panel.kept' && window.__keptDelay) await new Promise((r) => setTimeout(r, window.__keptDelay))
+      return JSON.parse(sessionStorage.getItem('orca.' + k) ?? 'null')
+    },
+    set: async (k, v) => sessionStorage.setItem('orca.' + k, JSON.stringify(v)),
+    delete: async (k) => sessionStorage.removeItem('orca.' + k)
   },
   shell: { openExternal: async (url) => ((window.__opened = (window.__opened || []).concat([url])), { opened: true }) }
 }
