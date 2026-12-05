@@ -1328,8 +1328,8 @@ function dayColumn(day, timed) {
     onpointerdown: (e) => e.target === e.currentTarget && startCreateDrag(e, day)
   })
   for (const item of placed) col.append(item.other ? otherBlock(item, day) : eventBlock(item, day))
-  // The new event being made in the card stays drawn where it will go.
-  const making = S.pop?.kind === 'create' && S.pop.mode === 'event' && !S.pop.draft.allDay ? draftSpan(S.pop.draft) : null
+  // The new event or planned task being made in the card stays drawn where it will go.
+  const making = S.pop?.kind === 'create' && !S.pop.draft.allDay ? draftSpan(S.pop.draft) : null
   if (making && dayKey(making.startMs) === day) {
     const a = minutesInDay(making.startMs, day)
     const b = minutesInDay(making.endMs, day)
@@ -1337,7 +1337,7 @@ function dayColumn(day, timed) {
       h(
         'div',
         { class: 'ev ghost', style: { top: (a / 60) * HOUR_PX + 'px', height: Math.max(16, ((b - a) / 60) * HOUR_PX - 1) + 'px', left: '0', width: 'calc(100% - 2px)', '--c': calsById().get(S.pop.draft.calendarId)?.color ?? 'var(--primary)' } },
-        h('div', { class: 'ev-title' }, h('span', null, S.pop.draft.title || 'New event')),
+        h('div', { class: 'ev-title' }, h('span', null, S.pop.draft.title || (S.pop.mode === 'task' ? 'New task' : 'New event'))),
         h('div', { class: 'ev-time' }, `${hhmm(making.startMs)} – ${hhmm(making.endMs)}`)
       )
     )
