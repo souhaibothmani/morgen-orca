@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "morgen-orca",
   "name": "Morgen",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Morgen in the Orca sidebar: your calendars in a 1-day or 3-day view, events, tasks, invites and availability.",
   "engines": {
     "orca": ">=1.4.274"
@@ -25,6 +25,51 @@
         "text": "",
         "tooltip": "Next meeting"
       }
+    ],
+    "settings": [
+      {
+        "key": "notificationSound",
+        "title": "Notification sound",
+        "description": "Played with each notification. Needs alerter on a Mac (see the set-up). Hear the sounds in System Settings > Sound > Alert sound.",
+        "type": "string",
+        "default": "default",
+        "enum": [
+          "default",
+          "none",
+          "Basso",
+          "Blow",
+          "Bottle",
+          "Frog",
+          "Funk",
+          "Glass",
+          "Hero",
+          "Morse",
+          "Ping",
+          "Pop",
+          "Purr",
+          "Sosumi",
+          "Submarine",
+          "Tink"
+        ],
+        "enumLabels": [
+          "Mac default",
+          "No sound",
+          "Basso",
+          "Blow",
+          "Bottle",
+          "Frog",
+          "Funk",
+          "Glass",
+          "Hero",
+          "Morse",
+          "Ping",
+          "Pop",
+          "Purr",
+          "Sosumi",
+          "Submarine",
+          "Tink"
+        ]
+      }
     ]
   },
   "capabilities": [
@@ -36,6 +81,9 @@
     },
     {
       "kind": "notifications:show"
+    },
+    {
+      "kind": "settings:own"
     }
   ]
 }

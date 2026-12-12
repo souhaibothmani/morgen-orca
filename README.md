@@ -47,7 +47,7 @@ view, with your Morgen tasks.
   - **Native notifications** (Mac): run `brew install vjeantet/tap/alerter` once (alerter 26 or
     later). The notification shows the Morgen icon and three lines: Calendar, then the title with
     `in 5 min · 10:30–11:00`, then the place or the call (Google Meet, Zoom, Teams) with the calendar. A click brings Orca to the
-    front on that meeting: its day, and its card with **Join**.
+    front on that meeting: its day, and its card with **Join**. Pick the sound (or none) in Orca's **Settings**, under the plugin: **Notification sound**. Without alerter the sound is the one macOS gives Orca.
   - Without alerter (or off a Mac), Orca's own notification shows the same lines instead ("Calendar"
     as its title, after the plugin id Orca puts in front); if you come back to the
     panel within a minute, it opens the meeting.
