@@ -1396,8 +1396,11 @@ function errorBar() {
   if (S.error) lines.push(S.error)
   if (S.view.tab === 'cal') {
     const names = new Map((S.cals?.calendars ?? []).map((c) => [c.accountId, c.accountEmail || c.provider]))
+    // One line a message: Morgen's limit is the same for every account, so it says no names.
+    const byMessage = new Map()
     for (const w of weeksFor(S.view.start, S.view.days))
-      for (const [acc, msg] of Object.entries(S.weeks[w]?.errors ?? {})) lines.push(`${names.get(acc) ?? 'An account'}: ${msg}`)
+      for (const [acc, msg] of Object.entries(S.weeks[w]?.errors ?? {})) byMessage.set(msg, (byMessage.get(msg) ?? new Set()).add(acc))
+    for (const [msg, accs] of byMessage) lines.push(accs.size > 1 ? msg : `${names.get([...accs][0]) ?? 'An account'}: ${msg}`)
   }
   if (!lines.length) return null
   return h(

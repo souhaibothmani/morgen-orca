@@ -67,6 +67,11 @@ const LOW_BUDGET = 60
  * the Morgen MCP (the limit is per Morgen user) keep most of the window.
  */
 const BUSY_BUDGET = 150
+/**
+ * Under BUSY_BUDGET points the copies may get this many times older before a read behind them:
+ * the panel, the reminders and the MCP then share what is left instead of running out.
+ */
+const SLOW_FACTOR = 3
 /** A person's busy time, and a refusal to show it, are kept this long. */
 export const BUSY_KEEP_MS = 30 * 60_000
 
@@ -81,7 +86,13 @@ function fail(code: string, message: string, status?: number): Fail {
 
 // ---------- the Morgen API ----------
 
-export type Budget = { remaining: number | null; resetAt: number }
+/** `limitedUntil`: Morgen refused with 429; no call goes out before then (each would be refused too). */
+export type Budget = { remaining: number | null; resetAt: number; limitedUntil?: number }
+
+/** The words for a used-up window, with the minutes left. */
+export function limitMessage(until: number, now = Date.now()): string {
+  return `Morgen's limit is used up (300 points every 15 minutes). New reads in ${Math.max(1, Math.ceil((until - now) / 60_000))} min.`
+}
 
 export async function call<T>(
   key: string,
@@ -90,6 +101,8 @@ export async function call<T>(
   options: { body?: unknown; query?: Record<string, string>; budget?: Budget } = {}
 ): Promise<T> {
   const query = options.query ? '?' + new URLSearchParams(options.query).toString() : ''
+  const limited = options.budget?.limitedUntil ?? 0
+  if (Date.now() < limited) throw fail('rate_limited', limitMessage(limited), 429)
   let response: Response
   try {
     response = await fetch(API + path + query, {
@@ -114,7 +127,12 @@ export async function call<T>(
   if (response.status === 401) throw fail('not_permitted', 'Morgen refused the API key (401). Connect again.', 401)
   if (response.status === 429) {
     const wait = Number(response.headers.get('Retry-After')) || reset || 60
-    throw fail('rate_limited', `Morgen allows 300 points every 15 minutes. Wait ${Math.ceil(wait / 60)} min, then try again.`, 429)
+    const until = Date.now() + wait * 1000
+    if (options.budget) {
+      options.budget.remaining = 0
+      options.budget.resetAt = options.budget.limitedUntil = until
+    }
+    throw fail('rate_limited', limitMessage(until), 429)
   }
   const text = await response.text()
   if (!response.ok) {
@@ -551,9 +569,17 @@ export default function activate(orca: OrcaWorkerApi): void {
   let epoch = 0
   /** Two asks for the same week share one Morgen call. */
   const inFlight = new Map<string, Promise<WeekEntry>>()
-  /** Why the last background read of a week failed, by `week|account`, until one succeeds. */
-  const behindErrors = new Map<string, string>()
-  let tasksError: string | null = null
+  /**
+   * Why the last background read of a week (by `week|account`) or of the tasks failed, until one
+   * succeeds. `until`: a used-up window, said again with the minutes left.
+   */
+  type Why = { message: string; until: number }
+  const behindErrors = new Map<string, Why>()
+  let tasksError: Why | null = null
+  const whyOf = (e: Fail): Why => ({ message: e.message, until: e.code === 'rate_limited' ? (budget.limitedUntil ?? 0) : 0 })
+  /** The words to show now; a window that has ended says nothing (the next read tells). */
+  const said = (why: Why | null | undefined): string | null =>
+    !why ? null : !why.until ? why.message : Date.now() < why.until ? limitMessage(why.until) : null
   /** Changes to kept weeks, numbered, for reads that were on their way (see `change`). */
   let seq = 0
   const journal: { seq: number; accountId: string; apply: (entry: WeekEntry) => void }[] = []
@@ -563,6 +589,8 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   const below = (points: number) => budget.remaining !== null && Date.now() < budget.resetAt && budget.remaining < points
   const lowBudget = () => below(LOW_BUDGET)
+  /** How old a copy may get before a read behind it: longer while points are short. */
+  const keepFor = (ms: number) => (below(BUSY_BUDGET) ? ms * SLOW_FACTOR : ms)
 
   let hydrated: Promise<void> | null = null
   function hydrate(): Promise<void> {
@@ -753,7 +781,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       .catch((e: Fail) => {
         orca.log(`background week ${ask.week} failed: ${e.message}`)
         // Shown with the copy on the next ask (a refused key already showed Connect).
-        if (epoch === started) behindErrors.set(id, e.message)
+        if (epoch === started) behindErrors.set(id, whyOf(e))
       })
   }
 
@@ -904,12 +932,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       ask.accounts.map(async (accountId) => {
         const kept = weeks.get(`${ask.week}|${accountId}`)
         const sameSpan = kept && kept.from === ask.from && kept.to === ask.to
-        const young = sameSpan && Date.now() - kept.loadedAt < WEEK_MS
+        const young = sameSpan && Date.now() - kept.loadedAt < keepFor(WEEK_MS)
         // The kept copy answers at once, so the panel never waits on Morgen to show a week;
         // an old one is read again behind it and the panels hear when it lands.
         if (sameSpan && !ask.fresh) {
           if (!young && !lowBudget()) refreshBehind(ask, accountId)
-          const why = behindErrors.get(`${ask.week}|${accountId}`)
+          const why = said(behindErrors.get(`${ask.week}|${accountId}`))
           if (why) errors[accountId] = why
           return kept
         }
@@ -1009,7 +1037,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     await hydrate()
     if (tasks && !fresh) {
       // At once from the copy; an old one is read again behind it.
-      if (Date.now() - tasks.loadedAt >= TASKS_MS && !lowBudget() && !tasksLoading) {
+      if (Date.now() - tasks.loadedAt >= keepFor(TASKS_MS) && !lowBudget() && !tasksLoading) {
         const started = epoch
         readTasks()
           .then((t) => {
@@ -1018,10 +1046,11 @@ export default function activate(orca: OrcaWorkerApi): void {
           })
           .catch((e: Fail) => {
             orca.log(`background tasks failed: ${e.message}`)
-            if (epoch === started) tasksError = e.message
+            if (epoch === started) tasksError = whyOf(e)
           })
       }
-      return withStamp(tasksError ? { ...tasks, error: tasksError } : tasks)
+      const why = said(tasksError)
+      return withStamp(why ? { ...tasks, error: why } : tasks)
     }
     return withStamp(await readTasks())
   }
@@ -1289,7 +1318,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           const kept = weeks.get(`${span.week}|${accountId}`)
           const covered = kept && kept.from === span.from && kept.to === span.to
           // A stale copy is read again only when points allow; else it answers as it is.
-          if (covered && (t - kept.loadedAt < REMIND_STALE_MS || lowBudget())) continue
+          if (covered && (t - kept.loadedAt < keepFor(REMIND_STALE_MS) || lowBudget())) continue
           const id = `${span.week}|${accountId}`
           if (t - (failedAt.get(id) ?? -Infinity) < REMIND_STALE_MS / 2) continue
           try {

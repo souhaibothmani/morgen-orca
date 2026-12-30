@@ -116,9 +116,14 @@ Morgen allows **300 points every 15 minutes**: a list costs 10, anything else 1.
   are kept in the plugin's storage, so the panel shows them at once after a start.
 - While the panel is shown it asks every minute. The worker always answers from its copy (in a
   word when the panel already has it); when the copy is 5 minutes old (tasks: 1 minute) it reads
-  Morgen again behind it and the panel takes the new copy when it lands. With fewer than 60
+  Morgen again behind it and the panel takes the new copy when it lands. Under 150 points left
+  the copies may get 3 times older (15 minutes, tasks 3, reminders 30), so the panel, the
+  reminders and the Morgen MCP (the same 300 points) share what is left. With fewer than 60
   points left, an old copy stays until the window resets. The refresh button always reads Morgen
   again.
+- If Morgen still refuses (429), the plugin sends nothing more until the time Morgen gives: every
+  call would be refused too. The panel keeps the copies and shows one line with the minutes left;
+  the line goes when the window ends.
 - The panel keeps a snapshot of what it showed last (calendars, people, the weeks on screen,
   tasks) in its own browser storage and draws it at once when it opens; one call to the worker
   then brings the current copy. Disconnecting removes the snapshot.

@@ -336,6 +336,82 @@ test('rate limit and plan errors read well', async () => {
   await assert.rejects(o.ask('tasks.load', { fresh: true }), (e) => e.code === 'rate_limited')
 })
 
+test('after a 429 nothing goes to Morgen until the window ends', async () => {
+  const o = await connected()
+  morgen.fail['/tasks/list'] = { status: 429, message: 'Too many' }
+  await assert.rejects(o.ask('tasks.load', { fresh: true }), /New reads in 10 min/)
+  delete morgen.fail['/tasks/list']
+  calls.length = 0
+  await assert.rejects(o.ask('tasks.load', { fresh: true }), (e) => e.code === 'rate_limited')
+  assert.match((await o.ask('events.week', { ...week, accounts: [A1], fresh: true })).errors[A1], /New reads in 10 min/)
+  assert.equal(calls.length, 0, 'refused here, not by Morgen')
+  const realNow = Date.now
+  Date.now = () => realNow() + 10 * 60_000 + 1000
+  try {
+    assert.equal((await o.ask('tasks.load', { fresh: true })).tasks.length, 1)
+    assert.equal(calls.length, 1, 'the window has ended')
+  } finally {
+    Date.now = realNow
+  }
+})
+
+test('a used-up window shows once with the minutes left, and goes when it ends', async () => {
+  const o = await connected()
+  await o.ask('events.week', { ...week, accounts: [A1, A2] })
+  const realNow = Date.now
+  let ahead = 6 * 60_000
+  Date.now = () => realNow() + ahead
+  try {
+    morgen.fail['/events/list'] = { status: 429, message: 'Too many' }
+    await o.ask('events.week', { ...week, accounts: [A1, A2] })
+    await new Promise((r) => setTimeout(r, 20))
+    let data = await o.ask('events.week', { ...week, accounts: [A1, A2] })
+    assert.equal(data.events.length, 2, 'the copies still show')
+    assert.match(data.errors[A1], /New reads in 10 min/)
+    assert.equal(data.errors[A1], data.errors[A2], 'the same words for every account (the panel shows one line)')
+    ahead += 4 * 60_000
+    data = await o.ask('events.week', { ...week, accounts: [A1, A2] })
+    assert.match(data.errors[A1], /New reads in 6 min/)
+    delete morgen.fail['/events/list']
+    ahead += 7 * 60_000
+    calls.length = 0
+    data = await o.ask('events.week', { ...week, accounts: [A1, A2] })
+    assert.deepEqual(data.errors, {}, 'the window has ended')
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(calls.filter((c) => c.path === '/events/list').length, 2, 'read behind again')
+  } finally {
+    Date.now = realNow
+    delete morgen.fail['/events/list']
+  }
+})
+
+test('under 150 points the copies get older before a read behind them', async () => {
+  const o = await connected()
+  morgen.remaining = 120
+  await o.ask('events.week', { ...week, accounts: [A1] })
+  await o.ask('tasks.load')
+  const realNow = Date.now
+  let ahead = 6 * 60_000
+  Date.now = () => realNow() + ahead
+  try {
+    calls.length = 0
+    await o.ask('events.week', { ...week, accounts: [A1] })
+    await o.ask('tasks.load')
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(calls.length, 1, 'only the tasks (6 min is over 3 x 1 min)')
+    assert.equal(calls[0].path, '/tasks/list')
+    ahead = 16 * 60_000
+    // A new window: Morgen's answer brought the reset 10 min after it.
+    morgen.remaining = 120
+    calls.length = 0
+    await o.ask('events.week', { ...week, accounts: [A1] })
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(calls.filter((c) => c.path === '/events/list').length, 1, '16 min is over 3 x 5 min')
+  } finally {
+    Date.now = realNow
+  }
+})
+
 test('helpers: personCalendarId matches Morgen ids, htmlToText, cleanKey, toCals', () => {
   // Morgen's id shape: base64url of ["accountId","address"], no padding.
   assert.equal(personCalendarId('0123456789abcdef01234567', 'x@y.com'), Buffer.from('["0123456789abcdef01234567","x@y.com"]').toString('base64url'))
