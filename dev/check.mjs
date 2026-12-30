@@ -725,9 +725,17 @@ await page.evaluate(() => (window.__limitNext = 'tasks.load'))
 await page.click('[aria-label="Refresh"]')
 await page.waitForSelector('.error.bar')
 ok((await page.locator('.error.bar span').innerText()).match(/limit is used up/g)?.length === 1, 'the limit shows as one line')
+ok(/New reads in 3 min/.test(await page.locator('.error.bar span').innerText()), 'with the minutes left')
 await page.evaluate(() => {
   const real = Date.now
-  Date.now = () => real() + 2 * 60_000
+  window.__realNow = real
+  Date.now = () => real() + 90_000
+  document.dispatchEvent(new Event('visibilitychange'))
+})
+await page.waitForTimeout(300)
+ok(/New reads in 2 min/.test(await page.locator('.error.bar span').innerText()), 'the minutes count down')
+await page.evaluate(() => {
+  Date.now = () => window.__realNow() + 4 * 60_000
   document.dispatchEvent(new Event('visibilitychange'))
 })
 await page.waitForTimeout(300)

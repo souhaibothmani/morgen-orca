@@ -196,7 +196,7 @@ window.orca = {
       // Morgen's window used up, as the worker says it (dev/check.mjs).
       if (window.__limitNext === name) {
         window.__limitNext = null
-        throw Object.assign(new Error("Morgen's limit is used up (300 points every 15 minutes). New reads in 1 min."), { code: 'rate_limited' })
+        throw Object.assign(new Error("Morgen's limit is used up (300 points every 15 minutes). New reads in 3 min."), { code: 'rate_limited' })
       }
       if (window.__failNext === name) {
         window.__failNext = null

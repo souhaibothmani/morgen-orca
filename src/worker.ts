@@ -686,6 +686,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     await hydrate()
     epoch += 1
     cals = null
+    calsLoading = null
     tasks = null
     weeks.clear()
     usedAt.clear()
@@ -706,6 +707,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function loadCals(fresh: boolean): Promise<CalData> {
     await hydrate()
     if (cals && !fresh && Date.now() - cals.loadedAt < CALS_MS) return cals
+    // A fresh ask joins a read already on its way: that one has just started.
     calsLoading ??= readCals().finally(() => (calsLoading = null))
     return calsLoading
   }

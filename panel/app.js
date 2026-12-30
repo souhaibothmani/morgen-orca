@@ -1402,9 +1402,11 @@ function knownPeople() {
 const sameText = (msg) => msg.replace(/ New reads in \d+ min\.$/, '')
 
 function errorBar() {
-  if (S.error && S.errorEnds?.text === S.error && Date.now() >= S.errorEnds.at) S.error = null
+  const ends = S.error && S.errorEnds?.text === S.error ? S.errorEnds.at : 0
+  if (ends && Date.now() >= ends) S.error = null
   const lines = []
-  if (S.error) lines.push(S.error)
+  // The minutes left count down, as the worker's own lines do.
+  if (S.error) lines.push(ends ? `${sameText(S.error)} New reads in ${Math.max(1, Math.ceil((ends - Date.now()) / 60_000))} min.` : S.error)
   if (S.view.tab === 'cal') {
     const names = new Map((S.cals?.calendars ?? []).map((c) => [c.accountId, c.accountEmail || c.provider]))
     // One line a message: Morgen's limit is the same for every account, so it says no names.
