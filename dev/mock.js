@@ -193,6 +193,11 @@ window.orca = {
       if (asked > 66_560) throw Object.assign(new Error('message too large'), { code: 'too_large' })
       await new Promise((r) => setTimeout(r, window.__slow === name ? 800 : 20))
       // dev/check.mjs sets this to see a refused save put things back.
+      // Morgen's window used up, as the worker says it (dev/check.mjs).
+      if (window.__limitNext === name) {
+        window.__limitNext = null
+        throw Object.assign(new Error("Morgen's limit is used up (300 points every 15 minutes). New reads in 1 min."), { code: 'rate_limited' })
+      }
       if (window.__failNext === name) {
         window.__failNext = null
         throw Object.assign(new Error('Morgen answered 500: down'), { code: 'action_failed' })

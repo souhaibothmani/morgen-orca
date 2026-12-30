@@ -720,6 +720,18 @@ ok((await page.locator('[aria-label="Refresh"].spin').count()) === 1, 'the refre
 await page.waitForTimeout(1000)
 ok((await page.locator('[aria-label="Refresh"].spin').count()) === 0, 'and stops when it lands')
 await page.evaluate(() => (window.__slow = null))
+// Morgen's limit on Refresh: one line, gone when its minutes have passed.
+await page.evaluate(() => (window.__limitNext = 'tasks.load'))
+await page.click('[aria-label="Refresh"]')
+await page.waitForSelector('.error.bar')
+ok((await page.locator('.error.bar span').innerText()).match(/limit is used up/g)?.length === 1, 'the limit shows as one line')
+await page.evaluate(() => {
+  const real = Date.now
+  Date.now = () => real() + 2 * 60_000
+  document.dispatchEvent(new Event('visibilitychange'))
+})
+await page.waitForTimeout(300)
+ok((await page.locator('.error.bar:has-text("limit is used up")').count()) === 0, 'and goes when the window ends')
 await page.evaluate(() => window.__emit('auth.changed', { connected: false, storedIn: null }))
 await page.waitForSelector('text=Connect Morgen')
 ok(await page.evaluate(() => sessionStorage.getItem('orca.panel.snapshot') === null), 'disconnected: the snapshot is gone')

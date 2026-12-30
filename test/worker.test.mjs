@@ -355,6 +355,34 @@ test('after a 429 nothing goes to Morgen until the window ends', async () => {
   }
 })
 
+test('an odd Retry-After pauses one window at most; a new key is tried with its own budget', async () => {
+  const o = await connected()
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response('{}', { status: 429, headers: { 'Retry-After': String(Date.now()) } })
+  try {
+    await assert.rejects(o.ask('tasks.load', { fresh: true }), /New reads in 15 min/)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+  calls.length = 0
+  await o.ask('auth.connect', { key: 'good' })
+  assert.equal(calls[0]?.path, '/calendars/list', 'the key is asked to Morgen, not refused here')
+  assert.equal((await o.ask('tasks.load', { fresh: true })).tasks.length, 1, 'and the pause is over')
+})
+
+test('weeks read side by side share one calendar read', async () => {
+  const o = await connected()
+  const realNow = Date.now
+  Date.now = () => realNow() + 7 * 60 * 60_000
+  try {
+    calls.length = 0
+    await o.ask('events.week', { ...week, accounts: [A1, A2], fresh: true })
+    assert.equal(calls.filter((c) => c.path === '/calendars/list').length, 1)
+  } finally {
+    Date.now = realNow
+  }
+})
+
 test('a used-up window shows once with the minutes left, and goes when it ends', async () => {
   const o = await connected()
   await o.ask('events.week', { ...week, accounts: [A1, A2] })

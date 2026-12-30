@@ -126,7 +126,8 @@ export async function call<T>(
   }
   if (response.status === 401) throw fail('not_permitted', 'Morgen refused the API key (401). Connect again.', 401)
   if (response.status === 429) {
-    const wait = Number(response.headers.get('Retry-After')) || reset || 60
+    // At most one window: an odd header (a date, a clock moved) must not pause for hours.
+    const wait = Math.min(900, Math.max(1, Number(response.headers.get('Retry-After')) || reset || 60))
     const until = Date.now() + wait * 1000
     if (options.budget) {
       options.budget.remaining = 0
@@ -700,9 +701,16 @@ export default function activate(orca: OrcaWorkerApi): void {
     await writing
   }
 
+  /** One calendar read at a time: the weeks read side by side all need it. */
+  let calsLoading: Promise<CalData> | null = null
   async function loadCals(fresh: boolean): Promise<CalData> {
     await hydrate()
     if (cals && !fresh && Date.now() - cals.loadedAt < CALS_MS) return cals
+    calsLoading ??= readCals().finally(() => (calsLoading = null))
+    return calsLoading
+  }
+
+  async function readCals(): Promise<CalData> {
     const started = epoch
     const raw = await morgen<{ data: { calendars: RawCal[] } }>('GET', '/calendars/list')
     const calendars = toCals(raw.data.calendars)
@@ -840,8 +848,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   serve('auth.connect', async ({ key: value }) => {
     const clean = cleanKey(value)
     if (!clean) throw fail('invalid_params', 'Paste your Morgen API key first.')
-    // Prove the key works before keeping it.
-    const raw = await call<{ data: { calendars: RawCal[] } }>(clean, 'GET', '/calendars/list', { budget })
+    // Prove the key works before keeping it. Its own budget: a pause of the old key is not this one's.
+    const trial: Budget = { remaining: null, resetAt: 0 }
+    const raw = await call<{ data: { calendars: RawCal[] } }>(clean, 'GET', '/calendars/list', { budget: trial })
+    Object.assign(budget, trial, { limitedUntil: trial.limitedUntil ?? 0 })
     if (await useKeychain(orca)) {
       await orca.secrets.set(KEY, clean)
       await orca.storage.delete(KEY)

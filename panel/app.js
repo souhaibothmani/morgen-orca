@@ -190,6 +190,8 @@ const S = {
   /** Loads to run when no card, page or save is open (see flushWanted). */
   want: { weeks: false, tasks: false },
   error: null,
+  /** When a used-up-window error ends ({ text, at }), see run(). */
+  errorEnds: null,
   /** A question with buttons over everything (repeating events). */
   ask: null,
   key: '',
@@ -285,7 +287,12 @@ async function run(work, quiet = false) {
   } catch (e) {
     failed = true
     if (e && e.code === 'not_permitted' && /key|Connect|Not connected/i.test(e.message || '')) lostKey()
-    if (!quiet || (e && e.code !== 'not_permitted')) S.error = (e && e.message) || String(e)
+    if (!quiet || (e && e.code !== 'not_permitted')) {
+      S.error = (e && e.message) || String(e)
+      // Morgen's used-up window says its minutes once: the line goes when they have passed.
+      const left = e && e.code === 'rate_limited' && /New reads in (\d+) min/.exec(S.error)
+      if (left) S.errorEnds = { text: S.error, at: Date.now() + Number(left[1]) * 60_000 }
+    }
     return undefined
   } finally {
     S.pending -= 1
@@ -1391,7 +1398,11 @@ function knownPeople() {
   return h('datalist', { id: 'known-people' }, [...seen].sort().slice(0, 300).map((e) => h('option', { value: e })))
 }
 
+/** A message without its minutes left, so two copies of Morgen's limit read as one. */
+const sameText = (msg) => msg.replace(/ New reads in \d+ min\.$/, '')
+
 function errorBar() {
+  if (S.error && S.errorEnds?.text === S.error && Date.now() >= S.errorEnds.at) S.error = null
   const lines = []
   if (S.error) lines.push(S.error)
   if (S.view.tab === 'cal') {
@@ -1399,8 +1410,15 @@ function errorBar() {
     // One line a message: Morgen's limit is the same for every account, so it says no names.
     const byMessage = new Map()
     for (const w of weeksFor(S.view.start, S.view.days))
-      for (const [acc, msg] of Object.entries(S.weeks[w]?.errors ?? {})) byMessage.set(msg, (byMessage.get(msg) ?? new Set()).add(acc))
-    for (const [msg, accs] of byMessage) lines.push(accs.size > 1 ? msg : `${names.get([...accs][0]) ?? 'An account'}: ${msg}`)
+      for (const [acc, msg] of Object.entries(S.weeks[w]?.errors ?? {})) {
+        const key = sameText(msg)
+        const seen = byMessage.get(key) ?? { msg, accs: new Set() }
+        byMessage.set(key, { msg: seen.msg, accs: seen.accs.add(acc) })
+      }
+    for (const [key, { msg, accs }] of byMessage) {
+      if (S.error && sameText(S.error) === key) continue
+      lines.push(accs.size > 1 ? msg : `${names.get([...accs][0]) ?? 'An account'}: ${msg}`)
+    }
   }
   if (!lines.length) return null
   return h(
